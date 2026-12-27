@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -153,16 +154,13 @@ footer{text-align:center;color:var(--muted);font-size:10px;padding:20px}
 <script>
 "use strict";
 
-/* =========================================================
-   CONFIGURATION
-========================================================= */
-
+/* CONFIGURATION */
 const COINS=["BTC","ETH","SOL","ZEC"];
 const LEADERS=["BTC","ETH","SOL"];
 
 const TF={
  "5m":{ms:300000,windows:[1000,3000,5000,10000],impulse:[.006,.012,.017,.025],gap:.010,confirm:3,wait:1800,entryCutoff:4},
- "15m":{ms:900000,windows:[5000,15000,30000,60000],impulse:[.010,.018,.025,.035],gap:.014,confirm:3,wait:1500,entryCutoff:13},
+ "15m":{ms:900000,windows:[5000,15000,30000,60000],impulse:[.010,.018,.025,.035],gap:.014,confirm:3,wait:1500,minAge:60000,entryCutoff:13},
  "1h":{ms:3600000,windows:[60000,300000,900000,3600000],impulse:[.025,.050,.080,.120],gap:.025,confirm:5,wait:2500,persist:15000,entryCutoff:55}
 };
 
@@ -176,9 +174,10 @@ const C={
  target:25,
  stop:10,
  maxOpen:2,
- maxSpread:.035,
- minPrice:.08,
- maxPrice:.92,
+ maxSpread:.020,
+ minPrice:.20,
+ maxPrice:.75,
+ maxEntrySlippage:.025,
  gammaPageSize:100,
  gammaMaxPages:12,
  storage:"eyetrade_v66_repair",
@@ -194,56 +193,27 @@ const cents=x=>Number.isFinite(x)?(x*100).toFixed(1)+"¢":"—";
 
 const S={
  prices:Object.fromEntries(COINS.map(c=>[c,[]])),
- markets:{},
- books:{},
- locks:{},
- trades:[],
- closed:[],
- logs:[],
- coinWS:null,
- clobWS:null,
- clobConnected:false,
- clobSubscribed:new Set(),
- discovering:false,
- loadingBooks:false,
- lastDiscovery:0,
- lastBooks:0,
- lastSave:0,
- marketError:"",
- bookError:"",
- feedError:"",
- marketSuccess:0,
- bookSuccess:0,
- gammaScanned:0,
- gammaPages:0,
- directHits:0,
- eventHits:0,
- lastPong:0,
- wsReconnectTimer:null,
- wsPingTimer:null
+ markets:{},books:{},locks:{},trades:[],closed:[],logs:[],
+ coinWS:null,clobWS:null,clobConnected:false,clobSubscribed:new Set(),
+ discovering:false,loadingBooks:false,lastDiscovery:0,lastBooks:0,lastSave:0,
+ marketError:"",bookError:"",feedError:"",marketSuccess:0,bookSuccess:0,
+ gammaScanned:0,gammaPages:0,directHits:0,eventHits:0,lastPong:0,
+ wsReconnectTimer:null,wsPingTimer:null
 };
-
 for(const tf of Object.keys(TF))S.locks[tf]={window:null,lock:null};
-
-/* =========================================================
-   GENERAL HELPERS
-========================================================= */
 
 function log(message){
  S.logs.unshift(new Date().toLocaleTimeString()+" · "+message);
  S.logs=S.logs.slice(0,70);
  $("log").innerHTML=S.logs.slice(0,35).map(x=>"<div>"+esc(x)+"</div>").join("");
 }
-
 function esc(x){
  return String(x??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
-
 function setPill(id,text,ok){
  $(id).textContent=text;
  $(id).className="pill "+(ok===true?"green":ok===false?"red":"");
 }
-
 function parseArray(x){
  if(Array.isArray(x))return x;
  if(typeof x==="string"){
@@ -251,10 +221,8 @@ function parseArray(x){
  }
  return[];
 }
-
 function latest(c){return S.prices[c].at(-1)||null;}
 function fresh(c){const p=latest(c);return !!p&&now()-p.t<C.priceAge;}
-
 function addPrice(c,p,t=now()){
  if(!COINS.includes(c)||!Number.isFinite(p)||p<=0)return;
  const a=S.prices[c];
@@ -263,13 +231,11 @@ function addPrice(c,p,t=now()){
  const cut=now()-3600000;
  while(a.length&&a[0].t<cut)a.shift();
 }
-
 function sampleAt(c,t){
  const a=S.prices[c];
  for(let i=a.length-1;i>=0;i--)if(a[i].t<=t)return a[i];
  return null;
 }
-
 function moveAt(c,ms,end){
  const a=sampleAt(c,end),b=sampleAt(c,end-ms);
  if(!a||!b||!b.p)return null;
@@ -277,7 +243,6 @@ function moveAt(c,ms,end){
  if(end-a.t>tolerance||end-ms-b.t>tolerance)return null;
  return(a.p/b.p-1)*100;
 }
-
 function getJSON(url,timeout=12000){
  return new Promise((resolve,reject)=>{
   const controller=new AbortController();
@@ -290,20 +255,15 @@ function getJSON(url,timeout=12000){
    .then(resolve).catch(reject).finally(()=>clearTimeout(timer));
  });
 }
-
 function marketText(m){
- return[
-  m.slug,m.question,m.title,m.description,m.groupItemTitle,
-  m.eventSlug,m.event_title,m.eventTitle,m.seriesSlug
- ].filter(Boolean).join(" ").toLowerCase();
+ return[m.slug,m.question,m.title,m.description,m.groupItemTitle,
+  m.eventSlug,m.event_title,m.eventTitle,m.seriesSlug].filter(Boolean).join(" ").toLowerCase();
 }
-
 function coinMatch(m,c){
  const s=marketText(m);
  const words={BTC:["btc","bitcoin"],ETH:["eth","ethereum"],SOL:["sol","solana"],ZEC:["zec","zcash"]};
  return words[c].some(w=>new RegExp("(^|[^a-z])"+w+"([^a-z]|$)","i").test(s));
 }
-
 function tfMatch(m,tf){
  const s=marketText(m);
  const patterns={
@@ -314,29 +274,13 @@ function tfMatch(m,tf){
  return patterns[tf].some(r=>r.test(s));
 }
 
-/* =========================================================
-   MARKET OUTCOME PARSING
-========================================================= */
-
-/*
- Gamma commonly returns clobTokenIds as a JSON string.
- Some records expose outcomes as arrays; others expose an
- outcomes object. This parser handles both formats.
-
- IMPORTANT:
- YES/NO is not automatically assumed to mean UP/DOWN.
- It is only mapped when the market text clearly identifies
- a directional "up or down" market and outcome order is
- explicitly Yes/No for that binary question.
-*/
-
+/* MARKET OUTCOME PARSING */
 function tokenList(m){
  let ids=parseArray(m.clobTokenIds);
  if(!ids.length)ids=parseArray(m.clob_token_ids);
  if(!ids.length)ids=parseArray(m.tokens).map(x=>x?.token_id||x?.tokenId||"");
  return ids.map(String);
 }
-
 function outcomeList(m){
  let o=m.outcomes;
  if(typeof o==="string"){
@@ -346,37 +290,25 @@ function outcomeList(m){
  if(o&&typeof o==="object")return Object.keys(o).map(x=>x.toLowerCase());
  return[];
 }
-
 function outcomeTokens(m){
- const ids=tokenList(m);
- const outcomes=outcomeList(m);
+ const ids=tokenList(m),outcomes=outcomeList(m);
  if(ids.length<2||outcomes.length<2)return null;
-
  let up=outcomes.findIndex(x=>["up","higher","rise","above"].includes(x));
  let down=outcomes.findIndex(x=>["down","lower","fall","below"].includes(x));
-
- if(up>=0&&down>=0&&ids[up]&&ids[down]){
+ if(up>=0&&down>=0&&ids[up]&&ids[down])
   return{UP:ids[up],DOWN:ids[down],mapping:"explicit"};
- }
-
  const text=marketText(m);
- const directional=
-  /\b(up\s+or\s+down|updown|up\/down|higher\s+or\s+lower)\b/i.test(text);
-
+ const directional=/\b(up\s+or\s+down|updown|up\/down|higher\s+or\s+lower)\b/i.test(text);
  if(directional){
-  const yes=outcomes.indexOf("yes");
-  const no=outcomes.indexOf("no");
+  const yes=outcomes.indexOf("yes"),no=outcomes.indexOf("no");
   if(yes>=0&&no>=0&&ids[yes]&&ids[no]){
    const question=String(m.question||m.title||"").toLowerCase();
-   if(/\b(up|higher|rise)\b/.test(question)&&/\b(down|lower|fall)\b/.test(question)){
+   if(/\b(up|higher|rise)\b/.test(question)&&/\b(down|lower|fall)\b/.test(question))
     return{UP:ids[yes],DOWN:ids[no],mapping:"verified-yes-no"};
-   }
   }
  }
-
  return null;
 }
-
 function activeMarket(m){
  if(m.active===false||m.closed===true||m.archived===true)return false;
  if(m.enableOrderBook===false||m.enable_order_book===false)return false;
@@ -387,76 +319,54 @@ function activeMarket(m){
  if(Number.isFinite(end)&&end<now())return false;
  return true;
 }
-
 function parseMarketList(data){
  if(Array.isArray(data))return data;
  if(Array.isArray(data?.markets))return data.markets;
  if(Array.isArray(data?.events)){
   return data.events.flatMap(e=>(e.markets||[]).map(m=>({
-   ...m,
-   eventSlug:m.eventSlug||e.slug,
-   event_title:m.event_title||e.title,
-   eventTitle:m.eventTitle||e.title
+   ...m,eventSlug:m.eventSlug||e.slug,
+   event_title:m.event_title||e.title,eventTitle:m.eventTitle||e.title
   })));
  }
  return[];
 }
-
 function normalizeMarket(m){
  const tok=outcomeTokens(m);
  if(!tok)return null;
  const id=String(m.conditionId||m.condition_id||m.id||m.slug||tok.UP);
- return{
-  market:m,UP:tok.UP,DOWN:tok.DOWN,id,
+ return{market:m,UP:tok.UP,DOWN:tok.DOWN,id,
   end:Date.parse(m.endDate||m.end_date||"")||null,
-  slug:m.slug||"",
-  question:m.question||m.title||m.slug||"Market",
-  mapping:tok.mapping
- };
+  slug:m.slug||"",question:m.question||m.title||m.slug||"Market",mapping:tok.mapping};
 }
 
-/* =========================================================
-   COINBASE PRICE FEED
-========================================================= */
-
+/* COINBASE PRICE FEED */
 function connectFeed(){
  if(S.coinWS&&(S.coinWS.readyState===1||S.coinWS.readyState===0))return;
  try{S.coinWS?.close();}catch{}
-
  const ws=new WebSocket("wss://ws-feed.exchange.coinbase.com");
  S.coinWS=ws;
-
  ws.onopen=()=>{
-  ws.send(JSON.stringify({
-   type:"subscribe",
-   product_ids:COINS.map(c=>c+"-USD"),
-   channels:["ticker"]
-  }));
+  ws.send(JSON.stringify({type:"subscribe",product_ids:COINS.map(c=>c+"-USD"),channels:["ticker"]}));
   S.feedError="";
   setPill("feedState","COINBASE LIVE",true);
   log("Coinbase price feed connected.");
  };
-
  ws.onmessage=event=>{
   try{
    const m=JSON.parse(event.data);
    if(m.type==="ticker"&&m.product_id){
-    const coin=m.product_id.split("-")[0];
-    const stamp=m.time?Date.parse(m.time):now();
+    const coin=m.product_id.split("-")[0],stamp=m.time?Date.parse(m.time):now();
     addPrice(coin,Number(m.price),Number.isFinite(stamp)?stamp:now());
    }
    if(m.type==="error"){
-    S.feedError=m.message||"Coinbase error";
-    log("Coinbase error: "+S.feedError);
+    S.feedError=m.message||"Coinbase error";log("Coinbase error: "+S.feedError);
    }
   }catch{S.feedError="Invalid Coinbase ticker response";}
  };
-
  ws.onerror=()=>{
   S.feedError="Coinbase WebSocket connection error";
   setPill("feedState","FEED ERROR",false);
  };
-
  ws.onclose=()=>{
   if(S.coinWS===ws)S.coinWS=null;
   setPill("feedState","RECONNECTING",false);
@@ -464,40 +374,26 @@ function connectFeed(){
  };
 }
 
-/* =========================================================
-   GAMMA MARKET DISCOVERY
-========================================================= */
-
+/* GAMMA MARKET DISCOVERY */
 function currentCycle(tf){return Math.floor(now()/TF[tf].ms)*TF[tf].ms;}
-
 function slugCandidates(coin,tf){
  const lower=coin.toLowerCase(),cycle=currentCycle(tf),values=[];
  for(let offset=-2;offset<=1;offset++){
   const seconds=Math.floor((cycle+offset*TF[tf].ms)/1000);
-  values.push(
-   lower+"-updown-"+tf+"-"+seconds,
-   lower+"-up-or-down-"+tf+"-"+seconds
-  );
+  values.push(lower+"-updown-"+tf+"-"+seconds,lower+"-up-or-down-"+tf+"-"+seconds);
  }
  return [...new Set(values)];
 }
-
 async function directMarketLookups(){
  const jobs=[];
- for(const coin of COINS){
-  for(const tf of Object.keys(TF)){
-   for(const slug of slugCandidates(coin,tf))jobs.push({coin,tf,slug});
-  }
- }
-
- const found=[];
- let cursor=0;
+ for(const coin of COINS)for(const tf of Object.keys(TF))
+  for(const slug of slugCandidates(coin,tf))jobs.push({coin,tf,slug});
+ const found=[];let cursor=0;
  async function worker(){
   while(cursor<jobs.length){
    const job=jobs[cursor++];
    try{
-    const url="https://gamma-api.polymarket.com/markets/slug/"+encodeURIComponent(job.slug);
-    const data=await getJSON(url,9000);
+    const data=await getJSON("https://gamma-api.polymarket.com/markets/slug/"+encodeURIComponent(job.slug),9000);
     if(data&&typeof data==="object"&&!Array.isArray(data))found.push(data);
     else if(Array.isArray(data))found.push(...data);
    }catch{}
@@ -506,51 +402,32 @@ async function directMarketLookups(){
  await Promise.all(Array.from({length:5},worker));
  return found;
 }
-
 async function broadMarketPages(){
- const all=[];
- let pages=0;
+ const all=[];let pages=0;
  for(let offset=0;offset<C.gammaPageSize*C.gammaMaxPages;offset+=C.gammaPageSize){
-  const url="https://gamma-api.polymarket.com/markets"+
-   "?active=true&closed=false&limit="+C.gammaPageSize+"&offset="+offset;
-  const data=await getJSON(url,16000);
-  const rows=parseMarketList(data);
-  pages++;
-  all.push(...rows);
+  const data=await getJSON("https://gamma-api.polymarket.com/markets?active=true&closed=false&limit="+C.gammaPageSize+"&offset="+offset,16000);
+  const rows=parseMarketList(data);pages++;all.push(...rows);
   if(rows.length<C.gammaPageSize)break;
  }
- S.gammaPages=pages;
- S.gammaScanned=all.length;
- return all;
+ S.gammaPages=pages;S.gammaScanned=all.length;return all;
 }
-
 async function eventPages(){
- const all=[];
- let offset=0;
+ const all=[];let offset=0;
  for(let page=0;page<5;page++){
-  const url="https://gamma-api.polymarket.com/events"+
-   "?active=true&closed=false&limit=100&offset="+offset;
   try{
-   const data=await getJSON(url,14000);
+   const data=await getJSON("https://gamma-api.polymarket.com/events?active=true&closed=false&limit=100&offset="+offset,14000);
    const events=Array.isArray(data)?data:(data?.events||[]);
    if(!events.length)break;
    all.push(...events.flatMap(e=>(e.markets||[]).map(m=>({
-    ...m,
-    eventSlug:m.eventSlug||e.slug,
-    event_title:m.event_title||e.title,
-    eventTitle:m.eventTitle||e.title
+    ...m,eventSlug:m.eventSlug||e.slug,
+    event_title:m.event_title||e.title,eventTitle:m.eventTitle||e.title
    }))));
    if(events.length<100)break;
    offset+=100;
-  }catch(err){
-   log("Event discovery endpoint: "+err.message);
-   break;
-  }
+  }catch(err){log("Event discovery endpoint: "+err.message);break;}
  }
- S.eventHits=all.length;
- return all;
+ S.eventHits=all.length;return all;
 }
-
 async function publicSearchLookups(){
  const queries=["Bitcoin up or down","Ethereum up or down","Solana up or down","Zcash up or down"];
  const all=[];
@@ -565,7 +442,6 @@ async function publicSearchLookups(){
  }));
  return all;
 }
-
 function dedupeMarkets(rows){
  const map=new Map();
  for(const m of rows){
@@ -574,11 +450,8 @@ function dedupeMarkets(rows){
  }
  return [...map.values()];
 }
-
 function selectMarket(rows,coin,tf){
- const matches=rows.filter(m=>
-  activeMarket(m)&&coinMatch(m,coin)&&tfMatch(m,tf)&&outcomeTokens(m)
- );
+ const matches=rows.filter(m=>activeMarket(m)&&coinMatch(m,coin)&&tfMatch(m,tf)&&outcomeTokens(m));
  matches.sort((a,b)=>{
   const ea=Date.parse(a.endDate||a.end_date||"")||Infinity;
   const eb=Date.parse(b.endDate||b.end_date||"")||Infinity;
@@ -586,356 +459,201 @@ function selectMarket(rows,coin,tf){
  });
  return matches[0]||null;
 }
-
 async function discoverMarkets(){
  if(S.discovering)return;
  S.discovering=true;
  $("marketDetail").textContent="Searching Gamma markets, events and direct slugs...";
  setPill("marketState","MARKETS: SEARCHING",null);
-
  try{
   const results=await Promise.allSettled([
-   directMarketLookups(),
-   broadMarketPages(),
-   eventPages(),
-   publicSearchLookups()
+   directMarketLookups(),broadMarketPages(),eventPages(),publicSearchLookups()
   ]);
-
   const direct=results[0].status==="fulfilled"?results[0].value:[];
   const broad=results[1].status==="fulfilled"?results[1].value:[];
   const events=results[2].status==="fulfilled"?results[2].value:[];
   const search=results[3].status==="fulfilled"?results[3].value:[];
-
   S.directHits=direct.length;
   const combined=dedupeMarkets([...direct,...broad,...events,...search]);
   const next={};
-
-  for(const tf of Object.keys(TF)){
-   for(const coin of COINS){
-    const m=selectMarket(combined,coin,tf);
-    if(!m)continue;
-    const record=normalizeMarket(m);
-    if(!record)continue;
-    const key=tf+"|"+coin;
-    const old=S.markets[key];
-    next[key]=record;
-
-    if(old&&old.id!==record.id){
-     delete S.books[key+"|UP"];
-     delete S.books[key+"|DOWN"];
-     log(tf+" "+coin+" market changed; stale books cleared.");
-    }
+  for(const tf of Object.keys(TF))for(const coin of COINS){
+   const m=selectMarket(combined,coin,tf);
+   if(!m)continue;
+   const record=normalizeMarket(m),key=tf+"|"+coin,old=S.markets[key];
+   if(!record)continue;
+   next[key]=record;
+   if(old&&old.id!==record.id){
+    delete S.books[key+"|UP"];delete S.books[key+"|DOWN"];
+    log(tf+" "+coin+" market changed; stale books cleared.");
    }
   }
-
-  S.markets=next;
-  S.marketSuccess=now();
-  S.marketError="";
+  S.markets=next;S.marketSuccess=now();S.marketError="";
   const count=Object.keys(next).length;
-
   $("marketCount").textContent=count;
   $("marketDetail").textContent=count+" valid contracts · "+combined.length+" unique Gamma records";
   setPill("marketState","MARKETS: "+count,count>0);
-
   if(!count){
-   const rejected=combined.filter(m=>
-    COINS.some(c=>coinMatch(m,c))&&
-    Object.keys(TF).some(tf=>tfMatch(m,tf))
-   ).length;
-
-   S.marketError="Gamma requests completed, but no valid matching markets passed the filters. "+
-    "Records scanned: "+combined.length+
-    " · coin/timeframe candidates: "+rejected+
-    " · direct slugs: "+direct.length+
-    ". Check diagnostics for endpoint errors and outcome formats.";
+   const rejected=combined.filter(m=>COINS.some(c=>coinMatch(m,c))&&Object.keys(TF).some(tf=>tfMatch(m,tf))).length;
+   S.marketError="Gamma requests completed, but no valid matching markets passed the filters. Records scanned: "+combined.length+" · coin/timeframe candidates: "+rejected+" · direct slugs: "+direct.length+". Check diagnostics for endpoint errors and outcome formats.";
    log(S.marketError);
-  }else{
-   log("Discovery found "+count+" tradable market candidates.");
-  }
-
+  }else log("Discovery found "+count+" tradable market candidates.");
   updateClobSubscriptions();
-
  }catch(err){
   S.marketError=err.message||"Gamma discovery failed";
   setPill("marketState","GAMMA ERROR",false);
   log("Gamma discovery error: "+S.marketError);
  }finally{
-  S.discovering=false;
-  renderMarkets();
-  refreshBooks();
+  S.discovering=false;renderMarkets();refreshBooks();
  }
 }
 
-/* =========================================================
-   ORDER BOOK NORMALIZATION
-========================================================= */
-
+/* ORDER BOOK NORMALIZATION */
 function levels(book,side){
  const list=Array.isArray(book?.[side])?book[side]:[];
  return list.map(x=>({p:Number(x.price),s:Number(x.size)}))
   .filter(x=>Number.isFinite(x.p)&&Number.isFinite(x.s)&&x.p>0&&x.p<1&&x.s>0)
   .sort((a,b)=>side==="asks"?a.p-b.p:b.p-a.p);
 }
-
 function best(book,side){return levels(book,side)[0]?.p??null;}
-
 function mid(book){
  const bid=best(book,"bids"),ask=best(book,"asks");
  if(bid===null||ask===null)return null;
  return(bid+ask)/2;
 }
-
 function usableBook(book){
- return !!book&&Array.isArray(book.bids)&&Array.isArray(book.asks)&&
-  (book.bids.length>0||book.asks.length>0);
+ return !!book&&Array.isArray(book.bids)&&Array.isArray(book.asks)&&(book.bids.length>0||book.asks.length>0);
 }
-
 function bookState(key,dir){
  const b=S.books[key+"|"+dir];
  return b&&now()-b.time<C.bookAge?b:null;
 }
-
 function normalizeBookPayload(m){
- const bids=Array.isArray(m.bids)?m.bids:[];
- const asks=Array.isArray(m.asks)?m.asks:[];
- return{bids,asks};
+ return{bids:Array.isArray(m.bids)?m.bids:[],asks:Array.isArray(m.asks)?m.asks:[]};
 }
-
 function storeBook(token,book,source="REST"){
  if(!token||!book)return;
-
  for(const [key,market] of Object.entries(S.markets)){
   let dir=null;
-  if(market.UP===token)dir="UP";
-  else if(market.DOWN===token)dir="DOWN";
+  if(market.UP===token)dir="UP";else if(market.DOWN===token)dir="DOWN";
   if(!dir)continue;
-
   const normalized=normalizeBookPayload(book);
-  const hasBid=levels(normalized,"bids").length>0;
-  const hasAsk=levels(normalized,"asks").length>0;
-
-  S.books[key+"|"+dir]={
-   book:normalized,time:now(),id:market.id,token,
-   hasBid,hasAsk,source
-  };
-  S.bookSuccess=now();
-  return;
+  const hasBid=levels(normalized,"bids").length>0,hasAsk=levels(normalized,"asks").length>0;
+  S.books[key+"|"+dir]={book:normalized,time:now(),id:market.id,token,hasBid,hasAsk,source};
+  S.bookSuccess=now();return;
  }
 }
-
 async function getBook(token){
  return getJSON("https://clob.polymarket.com/book?token_id="+encodeURIComponent(token),12000);
 }
-
 async function fetchBookWithRetry(token){
  let lastError=null;
  for(let attempt=0;attempt<2;attempt++){
   try{
    const book=await getBook(token);
-   if(!book||!Array.isArray(book.bids)||!Array.isArray(book.asks)){
-    throw Error("CLOB returned an invalid order-book shape");
-   }
+   if(!book||!Array.isArray(book.bids)||!Array.isArray(book.asks))throw Error("CLOB returned an invalid order-book shape");
    if(!usableBook(book))throw Error("CLOB returned an empty book: no liquidity");
    return book;
-  }catch(err){
-   lastError=err;
-   if(attempt===0)await new Promise(r=>setTimeout(r,500));
-  }
+  }catch(err){lastError=err;if(attempt===0)await new Promise(r=>setTimeout(r,500));}
  }
  throw lastError||Error("CLOB book request failed");
 }
 
-/* =========================================================
-   POLYMARKET MARKET WEBSOCKET
-========================================================= */
-
-/*
- Official market channel:
- wss://ws-subscriptions-clob.polymarket.com/ws/market
-
- Initial subscription:
- {"assets_ids":["TOKEN_ID"],"type":"market"}
-
- Subscription updates:
- {"operation":"subscribe","assets_ids":["TOKEN_ID"]}
-
- Client heartbeat: text frame PING every 10 seconds.
-*/
-
+/* POLYMARKET MARKET WEBSOCKET */
 function currentAssetIds(){
  const ids=new Set();
- for(const m of Object.values(S.markets)){
-  if(m.UP)ids.add(m.UP);
-  if(m.DOWN)ids.add(m.DOWN);
- }
+ for(const m of Object.values(S.markets)){if(m.UP)ids.add(m.UP);if(m.DOWN)ids.add(m.DOWN);}
  return [...ids];
 }
-
 function connectClob(){
  if(S.clobWS&&(S.clobWS.readyState===1||S.clobWS.readyState===0))return;
-
- clearTimeout(S.wsReconnectTimer);
- clearInterval(S.wsPingTimer);
-
+ clearTimeout(S.wsReconnectTimer);clearInterval(S.wsPingTimer);
  const ws=new WebSocket("wss://ws-subscriptions-clob.polymarket.com/ws/market");
- S.clobWS=ws;
- S.clobConnected=false;
- S.clobSubscribed=new Set();
+ S.clobWS=ws;S.clobConnected=false;S.clobSubscribed=new Set();
  setPill("wsState","CLOB WS: CONNECTING",null);
-
  ws.onopen=()=>{
-  S.clobConnected=true;
-  S.lastPong=now();
+  S.clobConnected=true;S.lastPong=now();
   const ids=currentAssetIds();
-
   if(ids.length){
    ws.send(JSON.stringify({assets_ids:ids,type:"market"}));
    ids.forEach(id=>S.clobSubscribed.add(id));
    log("CLOB WebSocket subscribed to "+ids.length+" outcome tokens.");
-  }else{
-   log("CLOB WebSocket connected; waiting for market tokens.");
-  }
-
+  }else log("CLOB WebSocket connected; waiting for market tokens.");
   setPill("wsState","CLOB WS: LIVE",true);
-
-  S.wsPingTimer=setInterval(()=>{
-   if(ws.readyState===WebSocket.OPEN){
-    try{ws.send("PING");}catch{}
-   }
-  },C.wsPingMs);
+  S.wsPingTimer=setInterval(()=>{if(ws.readyState===WebSocket.OPEN){try{ws.send("PING");}catch{}}},C.wsPingMs);
  };
-
  ws.onmessage=event=>{
-  if(event.data==="PONG"){
-   S.lastPong=now();
-   return;
-  }
-
-  let payload;
-  try{payload=JSON.parse(event.data);}catch{return;}
-
+  if(event.data==="PONG"){S.lastPong=now();return;}
+  let payload;try{payload=JSON.parse(event.data);}catch{return;}
   const messages=Array.isArray(payload)?payload:[payload];
-
   for(const m of messages){
    if(!m||typeof m!=="object")continue;
-
    const type=String(m.event_type||m.type||"").toLowerCase();
-
    if(type==="book"||Array.isArray(m.bids)&&Array.isArray(m.asks)){
-    const token=String(m.asset_id||m.assetId||"");
-    if(token)storeBook(token,m,"WS");
-    continue;
+    const token=String(m.asset_id||m.assetId||"");if(token)storeBook(token,m,"WS");continue;
    }
-
    if(type==="price_change"||type==="price_changes"){
     const changes=Array.isArray(m.price_changes)?m.price_changes:[];
-    for(const change of changes){
-     const token=String(change.asset_id||change.assetId||"");
-     if(!token)continue;
-     applyPriceChange(token,change);
-    }
+    for(const change of changes){const token=String(change.asset_id||change.assetId||"");if(token)applyPriceChange(token,change);}
     continue;
    }
-
    if(type==="best_bid_ask"){
-    const token=String(m.asset_id||m.assetId||"");
-    if(token)applyBestBidAsk(token,m);
+    const token=String(m.asset_id||m.assetId||"");if(token)applyBestBidAsk(token,m);
    }
   }
  };
-
- ws.onerror=()=>{
-  setPill("wsState","CLOB WS: ERROR",false);
-  log("CLOB WebSocket error. REST fallback remains active.");
- };
-
+ ws.onerror=()=>{setPill("wsState","CLOB WS: ERROR",false);log("CLOB WebSocket error. REST fallback remains active.");};
  ws.onclose=()=>{
   if(S.clobWS===ws)S.clobWS=null;
-  S.clobConnected=false;
-  S.clobSubscribed.clear();
-  clearInterval(S.wsPingTimer);
+  S.clobConnected=false;S.clobSubscribed.clear();clearInterval(S.wsPingTimer);
   setPill("wsState","CLOB WS: RECONNECTING",false);
   S.wsReconnectTimer=setTimeout(connectClob,5000);
  };
-
  if(ws.readyState===WebSocket.OPEN)updateClobSubscriptions();
 }
-
 function applyPriceChange(token,change){
  let target=null,dir=null,keyFound=null;
-
  for(const [key,m] of Object.entries(S.markets)){
   if(m.UP===token){target=m;dir="UP";keyFound=key;break;}
   if(m.DOWN===token){target=m;dir="DOWN";keyFound=key;break;}
  }
  if(!target)return;
-
  const cache=S.books[keyFound+"|"+dir];
  if(!cache||cache.id!==target.id)return;
-
- const side=String(change.side||"").toLowerCase();
- const price=Number(change.price),size=Number(change.size);
-
+ const side=String(change.side||"").toLowerCase(),price=Number(change.price),size=Number(change.size);
  if(!Number.isFinite(price)||!Number.isFinite(size))return;
-
- const book=cache.book;
- const list=side==="buy"?book.bids:side==="sell"?book.asks:null;
+ const book=cache.book,list=side==="buy"?book.bids:side==="sell"?book.asks:null;
  if(!list)return;
-
  const idx=list.findIndex(x=>Number(x.price)===price);
- if(size<=0){
-  if(idx>=0)list.splice(idx,1);
- }else if(idx>=0){
-  list[idx].size=String(size);
- }else{
-  list.push({price:String(price),size:String(size)});
- }
-
- cache.time=now();
- cache.hasBid=levels(book,"bids").length>0;
- cache.hasAsk=levels(book,"asks").length>0;
- cache.source="WS";
+ if(size<=0){if(idx>=0)list.splice(idx,1);}
+ else if(idx>=0)list[idx].size=String(size);
+ else list.push({price:String(price),size:String(size)});
+ cache.time=now();cache.hasBid=levels(book,"bids").length>0;cache.hasAsk=levels(book,"asks").length>0;cache.source="WS";
 }
-
 function applyBestBidAsk(token,m){
  for(const [key,market] of Object.entries(S.markets)){
   let dir=market.UP===token?"UP":market.DOWN===token?"DOWN":null;
   if(!dir)continue;
-
   const old=S.books[key+"|"+dir];
   if(!old||old.id!==market.id)continue;
-
   const bid=Number(m.best_bid),ask=Number(m.best_ask);
   if(!Number.isFinite(bid)||!Number.isFinite(ask))return;
-
   const bids=old.book.bids.filter(x=>Number(x.price)!==bid);
   const asks=old.book.asks.filter(x=>Number(x.price)!==ask);
   bids.push({price:String(bid),size:"0.000001"});
   asks.push({price:String(ask),size:"0.000001"});
-
-  old.book={bids,asks};
-  old.time=now();
-  old.source="WS-BBO";
-  old.hasBid=true;
-  old.hasAsk=true;
+  old.book={bids,asks};old.time=now();old.source="WS-BBO";old.hasBid=true;old.hasAsk=true;
   return;
  }
 }
-
 function updateClobSubscriptions(){
- const ws=S.clobWS;
- if(!ws||ws.readyState!==WebSocket.OPEN)return;
-
+ const ws=S.clobWS;if(!ws||ws.readyState!==WebSocket.OPEN)return;
  const wanted=currentAssetIds();
  const add=wanted.filter(id=>!S.clobSubscribed.has(id));
  const remove=[...S.clobSubscribed].filter(id=>!wanted.includes(id));
-
  if(add.length){
   ws.send(JSON.stringify({operation:"subscribe",assets_ids:add}));
   add.forEach(id=>S.clobSubscribed.add(id));
   log("CLOB WS added "+add.length+" outcome subscriptions.");
  }
-
  if(remove.length){
   ws.send(JSON.stringify({operation:"unsubscribe",assets_ids:remove}));
   remove.forEach(id=>S.clobSubscribed.delete(id));
@@ -943,170 +661,115 @@ function updateClobSubscriptions(){
  }
 }
 
-/* =========================================================
-   REST BOOK FALLBACK
-========================================================= */
-
+/* REST BOOK FALLBACK */
 async function refreshBooks(){
  if(S.loadingBooks)return;
  S.loadingBooks=true;
-
  let success=0,failed=0,empty=0;
  const jobs=[];
-
- for(const [key,m] of Object.entries(S.markets)){
-  for(const dir of ["UP","DOWN"]){
-   const cached=bookState(key,dir);
-   if(cached&&cached.id===m.id)continue;
-   jobs.push({key,dir,token:m[dir],id:m.id});
-  }
+ for(const [key,m] of Object.entries(S.markets))for(const dir of ["UP","DOWN"]){
+  const cached=bookState(key,dir);
+  if(cached&&cached.id===m.id)continue;
+  jobs.push({key,dir,token:m[dir],id:m.id});
  }
-
  let cursor=0;
  async function worker(){
   while(cursor<jobs.length){
    const job=jobs[cursor++];
    try{
-    const book=await fetchBookWithRetry(job.token);
-    const market=S.markets[job.key];
+    const book=await fetchBookWithRetry(job.token),market=S.markets[job.key];
     if(!market||market.id!==job.id)continue;
-
-    storeBook(job.token,book,"REST");
-    success++;
+    storeBook(job.token,book,"REST");success++;
    }catch(err){
-    failed++;
-    if(String(err.message).includes("empty book"))empty++;
-    S.bookError=err.message;
-    if(failed<=5)log("REST book "+job.key+" "+job.dir+": "+err.message);
+    failed++;if(String(err.message).includes("empty book"))empty++;
+    S.bookError=err.message;if(failed<=5)log("REST book "+job.key+" "+job.dir+": "+err.message);
    }
   }
  }
-
  await Promise.all(Array.from({length:Math.min(C.restWorkers,jobs.length)},worker));
-
  const valid=Object.keys(S.books).filter(k=>{
-  const b=S.books[k];
-  return now()-b.time<C.bookAge&&(b.hasBid||b.hasAsk);
+  const b=S.books[k];return now()-b.time<C.bookAge&&(b.hasBid||b.hasAsk);
  }).length;
-
  const expected=Object.keys(S.markets).length*2;
  $("bookCount").textContent=valid;
  $("bookDetail").textContent=valid+" usable / "+expected+" expected · REST failures "+failed;
-
  if(valid){
   setPill("bookState","BOOKS: "+valid,true);
   if(failed)S.bookError=failed+" REST requests failed; WebSocket may still provide updates.";
   else S.bookError="";
  }else if(expected===0){
-  setPill("bookState","WAITING FOR MARKETS",null);
-  S.bookError="No market tokens available to request books.";
+  setPill("bookState","WAITING FOR MARKETS",null);S.bookError="No market tokens available to request books.";
  }else{
   setPill("bookState","BOOKS: 0",false);
   if(!S.bookError)S.bookError="No usable books received from REST or WebSocket.";
  }
-
  if(success)S.bookSuccess=now();
- S.loadingBooks=false;
- renderMarkets();
+ S.loadingBooks=false;renderMarkets();
 }
 
-/* =========================================================
-   LEADER / LAG ENGINE
-========================================================= */
-
+/* LEADER / LAG ENGINE */
 function profile(coin,e,end){
  if(!LEADERS.includes(coin)||!fresh(coin))return null;
-
  const values=e.windows.map(ms=>moveAt(coin,ms,end));
  const valid=values.map((v,i)=>({v,i})).filter(x=>x.v!==null);
  if(valid.length<2)return null;
-
  const signs=valid.map(x=>Math.sign(x.v));
  if(signs.some(x=>x!==signs[0])||signs[0]===0)return null;
-
  const strong=valid.filter(x=>Math.abs(x.v)>=e.impulse[x.i]);
  if(strong.length<2)return null;
-
  const weights=[1.5,1.3,1.1,1];
- const score=strong.reduce((s,x)=>s+Math.abs(x.v)*weights[x.i],0)/
-  strong.reduce((s,x)=>s+weights[x.i],0);
-
+ const score=strong.reduce((s,x)=>s+Math.abs(x.v)*weights[x.i],0)/strong.reduce((s,x)=>s+weights[x.i],0);
  return{coin,direction:signs[0]>0?"UP":"DOWN",sign:signs[0],values,score,time:end};
 }
-
 function findLeader(e){
  const available=LEADERS.map(latest).filter(Boolean);
  if(available.length<2)return null;
-
  const end=Math.min(...available.map(p=>p.t));
  const profiles=LEADERS.map(c=>profile(c,e,end)).filter(Boolean).sort((a,b)=>b.score-a.score);
  if(!profiles.length)return null;
  if(profiles[1]&&profiles[0].score-profiles[1].score<Math.max(.001,profiles[1].score*.06))return null;
  return profiles[0];
 }
-
 function lagTest(leader,coin,e){
  if(coin===leader.coin||!fresh(coin))return null;
-
  const valid=[];
  for(let i=0;i<e.windows.length;i++){
-  const ms=e.windows[i];
-  const leaderMove=moveAt(leader.coin,ms,leader.time);
-  const followerMove=moveAt(coin,ms,leader.time);
+  const ms=e.windows[i],leaderMove=moveAt(leader.coin,ms,leader.time),followerMove=moveAt(coin,ms,leader.time);
   if(leaderMove===null||followerMove===null||leaderMove*leader.sign<=0)continue;
-
   const gap=(leaderMove-followerMove)*leader.sign;
-  if(gap>=e.gap*[.55,.75,1,1.2][i]&&followerMove*leader.sign>=-.018){
+  if(gap>=e.gap*[.55,.75,1,1.2][i]&&followerMove*leader.sign>=-.018)
    valid.push({gap,ms,leaderMove,followerMove});
-  }
  }
-
  if(!valid.length)return null;
  valid.sort((a,b)=>b.gap-a.gap);
-
- const lag=valid[0];
- const catchup=Math.max(0,lag.followerMove*leader.sign)/Math.abs(lag.leaderMove);
+ const lag=valid[0],catchup=Math.max(0,lag.followerMove*leader.sign)/Math.abs(lag.leaderMove);
  if(catchup>.88)return null;
-
- return{
-  coin,leader:leader.coin,direction:leader.direction,
-  gap:lag.gap,window:lag.ms,catchup,score:valid.length,leaderData:leader
- };
+ return{coin,leader:leader.coin,direction:leader.direction,gap:lag.gap,window:lag.ms,catchup,score:valid.length,leaderData:leader};
 }
-
 function signalFor(tf,e){
- const leader=findLeader(e);
- if(!leader)return null;
-
- const candidates=COINS.filter(c=>c!==leader.coin)
-  .map(c=>lagTest(leader,c,e)).filter(Boolean)
-  .sort((a,b)=>b.gap-a.gap);
-
+ const leader=findLeader(e);if(!leader)return null;
+ const candidates=COINS.filter(c=>c!==leader.coin).map(c=>lagTest(leader,c,e)).filter(Boolean).sort((a,b)=>b.gap-a.gap);
  return candidates[0]||null;
 }
 
-
-/* =========================================================
-   TRADE NOTIFICATION ENGINE
-========================================================= */
+/* TRADE NOTIFICATION ENGINE */
 const N={queue:[],active:null,sound:false,items:[],seen:new Set()};
 function notificationRecord(kind,t,detail){
- const item={id:t.id+"|"+kind,kind,tf:t.tf,coin:t.coin,leader:t.leader,
-  direction:t.direction,price:kind==="ENTRY"?t.entry:t.exit,reason:detail||t.reason||"",
-  time:now()};
+ const item={id:t.id+"|"+kind,kind,tf:t.tf,coin:t.coin,leader:t.leader,direction:t.direction,
+  price:kind==="ENTRY"?t.entry:t.exit,reason:detail||t.reason||"",time:now()};
  if(N.seen.has(item.id))return;
- N.seen.add(item.id);
- N.items.unshift(item);N.items=N.items.slice(0,40);
+ N.seen.add(item.id);N.items.unshift(item);N.items=N.items.slice(0,40);
  try{localStorage.setItem(C.storage+"_notifications",JSON.stringify(N.items));}catch{}
- renderNotificationHistory();
- N.queue.push(item);showNextNotification();
+ renderNotificationHistory();N.queue.push(item);showNextNotification();
  if(N.sound)playTradeSound(kind);
  if("Notification" in window&&Notification.permission==="granted"){
-  try{new Notification("EyeTrade · "+(kind==="ENTRY"?"TRADE OPENED":"TRADE CLOSED"),{
-   body:item.tf.toUpperCase()+" · "+item.leader+" → "+item.coin+" · "+item.direction+
-    " · "+(kind==="ENTRY"?"Entry ":"Exit ")+cents(item.price)+(item.reason?" · "+item.reason:""),
-   tag:item.id
-  });}catch(err){log("Browser notification failed: "+err.message);}
+  try{
+   new Notification("EyeTrade · "+(kind==="ENTRY"?"TRADE OPENED":"TRADE CLOSED"),{
+    body:item.tf.toUpperCase()+" · "+item.leader+" → "+item.coin+" · "+item.direction+
+     " · "+(kind==="ENTRY"?"Entry ":"Exit ")+cents(item.price)+(item.reason?" · "+item.reason:""),
+    tag:item.id
+   });
+  }catch(err){log("Browser notification failed: "+err.message);}
  }
 }
 function renderNotificationHistory(){
@@ -1120,8 +783,7 @@ function renderNotificationHistory(){
 }
 function showNextNotification(){
  if(N.active||!N.queue.length)return;
- N.active=N.queue.shift();
- const n=N.active;
+ N.active=N.queue.shift();const n=N.active;
  $("popupType").textContent=n.kind==="ENTRY"?"PAPER TRADE OPENED":"PAPER TRADE CLOSED";
  $("popupTitle").textContent=n.kind==="ENTRY"?"NEW TRADE ENTERED":"TRADE EXITED";
  $("popupTitle").className="signal "+(n.kind==="ENTRY"?"green":(n.reason==="TARGET"?"green":"gold"));
@@ -1152,8 +814,7 @@ function playTradeSound(kind){
 }
 async function enableBrowserAlerts(){
  if(!("Notification" in window)){
-  $("alertStatus").textContent="This browser does not support web notifications. In-app popups still work.";
-  return;
+  $("alertStatus").textContent="This browser does not support web notifications. In-app popups still work.";return;
  }
  try{
   const permission=await Notification.requestPermission();
@@ -1169,281 +830,185 @@ try{
 renderNotificationHistory();
 $("enableAlerts").onclick=enableBrowserAlerts;
 $("toggleSound").onclick=()=>{
- N.sound=!N.sound;
- $("toggleSound").textContent="SOUND: "+(N.sound?"ON":"OFF");
+ N.sound=!N.sound;$("toggleSound").textContent="SOUND: "+(N.sound?"ON":"OFF");
  if(N.sound)playTradeSound("ENTRY");
 };
 $("popupClose").onclick=dismissTradeAlert;
 $("popupNext").onclick=dismissTradeAlert;
 
-/* =========================================================
-   PAPER EXECUTION
-========================================================= */
-
+/* PAPER EXECUTION */
 function buyFill(book,budget){
  let left=budget,shares=0,cost=0;
  for(const x of levels(book,"asks")){
   const spend=Math.min(left,x.p*x.s);
-  shares+=spend/x.p;
-  cost+=spend;
-  left-=spend;
+  shares+=spend/x.p;cost+=spend;left-=spend;
   if(left<.000001)break;
  }
  if(left>.01||!shares)return null;
  return{shares,cost,vwap:cost/shares};
 }
-
 function sellFill(book,shares){
  let left=shares,filled=0,proceeds=0;
  for(const x of levels(book,"bids")){
   const quantity=Math.min(left,x.s);
-  filled+=quantity;
-  proceeds+=quantity*x.p;
-  left-=quantity;
+  filled+=quantity;proceeds+=quantity*x.p;left-=quantity;
   if(left<.000001)break;
  }
  if(!filled)return null;
  return{filled,remaining:left,proceeds,vwap:proceeds/filled};
 }
-
 function tradeNet(t){return t.proceeds-t.stake-t.entryFee-t.exitFees;}
 
 function maybeEnter(tf,signal){
  if(!signal)return;
-
- const e=TF[tf],state=S.locks[tf];
- const cycle=Math.floor(now()/e.ms)*e.ms;
-
- if(state.window!==cycle){
-  state.window=cycle;
-  state.lock=null;
- }
-
+ const e=TF[tf],state=S.locks[tf],cycle=Math.floor(now()/e.ms)*e.ms;
+ if(state.window!==cycle){state.window=cycle;state.lock=null;}
  const key=cycle+"|"+signal.leader+"|"+signal.coin+"|"+signal.direction;
-
  if(!state.lock||state.lock.key!==key){
   state.lock={key,count:1,started:now(),last:now(),lastPriceTime:signal.leaderData.time,...signal};
   return;
  }
-
  const lock=state.lock;
-
  if(signal.leaderData.time>lock.lastPriceTime&&now()-lock.last>=e.wait){
-  lock.count++;
-  lock.last=now();
-  lock.lastPriceTime=signal.leaderData.time;
-  Object.assign(lock,signal);
+  lock.count++;lock.last=now();lock.lastPriceTime=signal.leaderData.time;Object.assign(lock,signal);
  }
-
  if(lock.count<e.confirm)return;
  if(e.persist&&now()-lock.started<e.persist)return;
-
  const elapsed=(now()-cycle)/60000;
+ // Avoid impulsive entries during the opening minute of a 15M candle.
+ if(e.minAge&&now()-cycle<e.minAge)return;
  if(elapsed>e.entryCutoff)return;
-
  if(S.trades.filter(t=>t.status==="OPEN").length>=C.maxOpen)return;
  if(S.trades.some(t=>t.status==="OPEN"&&t.coin===signal.coin))return;
  if(S.trades.some(t=>t.cycle===cycle&&t.tf===tf&&t.coin===signal.coin))return;
-
  const market=S.markets[tf+"|"+signal.coin];
  const book=bookState(tf+"|"+signal.coin,signal.direction);
-
- // HARD SAFETY GATE: no matching market or fresh book = no entry.
  if(!market||!book||book.id!==market.id)return;
  if(book.token!==market[signal.direction])return;
-
  const bid=best(book.book,"bids"),ask=best(book.book,"asks");
  if(!Number.isFinite(ask)||!Number.isFinite(bid)||ask<=bid)return;
  if(ask<C.minPrice||ask>C.maxPrice||ask-bid>C.maxSpread)return;
-
  const fill=buyFill(book.book,C.stake);
- if(!fill||fill.vwap>.99)return;
-
+ if(!fill)return;
+ // Apply the price band to the actual simulated VWAP, not just the best ask.
+ if(fill.vwap<C.minPrice||fill.vwap>C.maxPrice)return;
+ // Reject thin books where the simulated fill chases too far above the best ask.
+ if((fill.vwap/ask)-1>C.maxEntrySlippage)return;
  const trade={
-  id:"ET"+now(),tf,cycle,
-  coin:signal.coin,leader:signal.leader,direction:signal.direction,
+  id:"ET"+now(),tf,cycle,coin:signal.coin,leader:signal.leader,direction:signal.direction,
   token:market[signal.direction],marketId:market.id,
   entry:fill.vwap,shares:fill.shares,remaining:fill.shares,
   stake:fill.cost,entryFee:0,proceeds:0,exitFees:0,
-  target:fill.vwap*(1+C.target/100),
-  stop:fill.vwap*(1-C.stop/100),
+  target:fill.vwap*(1+C.target/100),stop:fill.vwap*(1-C.stop/100),
   peak:0,current:bid,opened:now(),status:"OPEN",reason:"",fee:0
  };
-
- S.trades.unshift(trade);
- save();
+ S.trades.unshift(trade);save();
  log("PAPER ENTRY "+tf+" "+signal.coin+" "+signal.direction+" @ "+cents(trade.entry));
  notificationRecord("ENTRY",trade,"Confirmed lag setup · liquid verified book · simulated fill");
 }
 
 function manageTrades(){
  for(const trade of S.trades.filter(t=>t.status==="OPEN")){
-  const key=trade.tf+"|"+trade.coin;
-  const book=bookState(key,trade.direction);
+  const key=trade.tf+"|"+trade.coin,book=bookState(key,trade.direction);
   if(!book||book.id!==trade.marketId||book.token!==trade.token)continue;
-
-  const bid=best(book.book,"bids");
-  if(!Number.isFinite(bid))continue;
-
+  const bid=best(book.book,"bids");if(!Number.isFinite(bid))continue;
   trade.current=bid;
-  const ret=(bid/trade.entry-1)*100;
-  trade.peak=Math.max(trade.peak,ret);
-
+  const ret=(bid/trade.entry-1)*100;trade.peak=Math.max(trade.peak,ret);
   let reason="";
   if(bid>=trade.target)reason="TARGET";
   else if(bid<=trade.stop)reason="STOP";
   else if(trade.peak>=20&&trade.peak-ret>=10)reason="TRAIL";
   else if(now()-trade.opened>3600000)reason="TIME";
-
   if(!reason)continue;
-
-  const fill=sellFill(book.book,trade.remaining);
-  if(!fill)continue;
-
-  trade.proceeds+=fill.proceeds;
-  trade.remaining=fill.remaining;
-
-  if(trade.remaining>.000001){
-   log("Partial exit "+trade.coin+"; waiting for enough bid liquidity.");
-   continue;
-  }
-
-  trade.status="CLOSED";
-  trade.closed=now();
-  trade.exit=fill.vwap;
-  trade.reason=reason;
-  trade.pnl=tradeNet(trade);
-
-  S.closed.unshift(trade);
+  const fill=sellFill(book.book,trade.remaining);if(!fill)continue;
+  trade.proceeds+=fill.proceeds;trade.remaining=fill.remaining;
+  if(trade.remaining>.000001){log("Partial exit "+trade.coin+"; waiting for enough bid liquidity.");continue;}
+  trade.status="CLOSED";trade.closed=now();trade.exit=fill.vwap;
+  trade.reason=reason;trade.pnl=tradeNet(trade);S.closed.unshift(trade);
   log("PAPER CLOSE "+trade.coin+" "+reason+" "+cash(trade.pnl));
   notificationRecord("EXIT",trade,reason+" · Net P/L "+cash(trade.pnl));
   save();
  }
 }
 
-/* =========================================================
-   DISPLAY
-========================================================= */
-
+/* DISPLAY */
 function bookText(book,side){
- if(!book)return"—";
- const value=best(book.book,side);
+ if(!book)return"—";const value=best(book.book,side);
  return value===null?"EMPTY":cents(value);
 }
-
 function midpointText(book){
- if(!book)return"—";
- const value=mid(book.book);
+ if(!book)return"—";const value=mid(book.book);
  return value===null?"—":cents(value);
 }
-
 function renderMarkets(){
  const rows=[];
-
- for(const tf of Object.keys(TF)){
-  for(const coin of COINS){
-   const key=tf+"|"+coin,market=S.markets[key];
-   if(!market)continue;
-
-   const up=bookState(key,"UP"),down=bookState(key,"DOWN");
-   const title=esc(market.question).slice(0,65);
-
-   rows.push("<tr>"+
-    "<td>"+tf+"</td><td>"+coin+"</td>"+
-    "<td title='"+title+"'>"+(market.mapping==="verified-yes-no"?"YES/NO MAP":"FOUND")+"</td>"+
-    "<td>"+bookText(up,"bids")+"</td><td>"+bookText(up,"asks")+"</td><td>"+midpointText(up)+"</td>"+
-    "<td>"+bookText(down,"bids")+"</td><td>"+bookText(down,"asks")+"</td><td>"+midpointText(down)+"</td>"+
-    "</tr>");
-  }
+ for(const tf of Object.keys(TF))for(const coin of COINS){
+  const key=tf+"|"+coin,market=S.markets[key];if(!market)continue;
+  const up=bookState(key,"UP"),down=bookState(key,"DOWN"),title=esc(market.question).slice(0,65);
+  rows.push("<tr><td>"+tf+"</td><td>"+coin+"</td><td title='"+title+"'>"+
+   (market.mapping==="verified-yes-no"?"YES/NO MAP":"FOUND")+"</td>"+
+   "<td>"+bookText(up,"bids")+"</td><td>"+bookText(up,"asks")+"</td><td>"+midpointText(up)+"</td>"+
+   "<td>"+bookText(down,"bids")+"</td><td>"+bookText(down,"asks")+"</td><td>"+midpointText(down)+"</td></tr>");
  }
-
  $("marketRows").innerHTML=rows.join("")||"<tr><td colspan='9'>No matching active markets found.</td></tr>";
  $("marketError").textContent=S.marketError||S.bookError||"No current API errors.";
 }
-
 function renderSignals(){
  const rows=[],signals={};
-
  for(const [tf,e] of Object.entries(TF)){
-  const signal=signalFor(tf,e);
-  signals[tf]=signal;
-
+  const signal=signalFor(tf,e);signals[tf]=signal;
   if(signal){
    rows.push("<div class='engine'><div class='row'><b>"+tf.toUpperCase()+" · "+signal.leader+" → "+signal.coin+"</b>"+
     "<span class='pill "+(signal.direction==="UP"?"green":"red")+"'>"+signal.direction+"</span></div>"+
     "<div class='small'>Gap: "+pct(signal.gap)+" · Window: "+signal.window/1000+"s · Catch-up: "+
     (signal.catchup*100).toFixed(0)+"%</div></div>");
    maybeEnter(tf,signal);
-  }else{
-   rows.push("<div class='engine'><div class='row'><b>"+tf.toUpperCase()+"</b><span class='pill'>SCANNING</span></div>"+
-    "<div class='small'>No qualified lag setup right now.</div></div>");
-  }
+  }else rows.push("<div class='engine'><div class='row'><b>"+tf.toUpperCase()+
+   "</b><span class='pill'>SCANNING</span></div><div class='small'>No qualified lag setup right now.</div></div>");
  }
-
  $("signalRows").innerHTML=rows.join("");
  const bestSignal=signals["1h"]||signals["15m"]||signals["5m"];
-
  $("leader").textContent=bestSignal?.leader||"—";
  $("follower").textContent=bestSignal?.coin||"—";
  $("gap").textContent=bestSignal?pct(bestSignal.gap):"—";
  $("setups").textContent=Object.values(signals).filter(Boolean).length;
-
  $("headline").textContent=bestSignal?"LAG DETECTED":"SCANNING";
  $("headline").className="signal "+(bestSignal?"green":"gold");
-
  $("explanation").textContent=bestSignal
-  ?bestSignal.leader+" is leading. "+bestSignal.coin+" is behind by "+pct(bestSignal.gap)+
-   ". Waiting for confirmation and a liquid contract book."
+  ?bestSignal.leader+" is leading. "+bestSignal.coin+" is behind by "+pct(bestSignal.gap)+". Waiting for confirmation and a liquid contract book."
   :"Waiting for synchronized leader movement and a qualifying follower.";
 }
-
 function renderTrades(){
- const open=S.trades.filter(t=>t.status==="OPEN");
- const closed=S.trades.filter(t=>t.status==="CLOSED");
- const net=closed.reduce((sum,t)=>sum+(t.pnl||0),0);
- const wins=closed.filter(t=>t.pnl>0).length;
-
- $("openCount").textContent=open.length;
- $("closedCount").textContent=closed.length;
+ const open=S.trades.filter(t=>t.status==="OPEN"),closed=S.trades.filter(t=>t.status==="CLOSED");
+ const net=closed.reduce((sum,t)=>sum+(t.pnl||0),0),wins=closed.filter(t=>t.pnl>0).length;
+ $("openCount").textContent=open.length;$("closedCount").textContent=closed.length;
  $("winRate").textContent=closed.length?(wins/closed.length*100).toFixed(1)+"%":"—";
- $("netPnl").textContent=cash(net);
- $("netPnl").className=net>=0?"green":"red";
+ $("netPnl").textContent=cash(net);$("netPnl").className=net>=0?"green":"red";
  $("exposure").textContent=cash(open.reduce((sum,t)=>sum+t.remaining*t.entry,0));
-
  $("tradeRows").innerHTML=open.map(t=>{
   const pnl=t.proceeds-t.stake-t.entryFee-t.exitFees+t.remaining*t.current;
   return"<tr><td>"+t.tf+"</td><td>"+t.coin+"</td><td>"+t.direction+"</td><td>"+cents(t.entry)+
    "</td><td>"+cents(t.current)+"</td><td class='"+(pnl>=0?"green":"red")+"'>"+cash(pnl)+"</td><td>OPEN</td></tr>";
  }).join("")||"<tr><td colspan='7'>No open paper positions.</td></tr>";
-
  $("historyRows").innerHTML=closed.slice(0,100).map(t=>
   "<tr><td>"+new Date(t.closed).toLocaleTimeString()+"</td><td>"+t.tf+"</td><td>"+t.coin+"</td><td>"+t.direction+
   "</td><td>"+cents(t.entry)+"</td><td>"+cents(t.exit)+"</td><td class='"+(t.pnl>=0?"green":"red")+"'>"+
   cash(t.pnl)+"</td><td>"+esc(t.reason)+"</td></tr>"
  ).join("")||"<tr><td colspan='8'>No closed trades.</td></tr>";
 }
-
 function render(){
- const btc=latest("BTC");
- const feedOk=!!btc&&now()-btc.t<C.priceAge&&S.coinWS?.readyState===1;
-
+ const btc=latest("BTC"),feedOk=!!btc&&now()-btc.t<C.priceAge&&S.coinWS?.readyState===1;
  $("coinStatus").textContent=feedOk?"LIVE":"WAITING";
  $("coinStatus").className=feedOk?"green":"gold";
  $("coinDetail").textContent=btc?"BTC age "+(now()-btc.t)+"ms":S.feedError||"Waiting for Coinbase";
  setPill("feedState",feedOk?"COINBASE LIVE":"FEED WAITING",feedOk);
-
  const marketCount=Object.keys(S.markets).length;
  const bookCount=Object.keys(S.books).filter(k=>{
-  const b=S.books[k];
-  return now()-b.time<C.bookAge&&(b.hasBid||b.hasAsk);
+  const b=S.books[k];return now()-b.time<C.bookAge&&(b.hasBid||b.hasAsk);
  }).length;
-
- $("marketCount").textContent=marketCount;
- $("bookCount").textContent=bookCount;
-
+ $("marketCount").textContent=marketCount;$("bookCount").textContent=bookCount;
  if(!S.discovering)$("marketDetail").textContent=S.marketError||marketCount+" valid contracts";
  if(!S.loadingBooks)$("bookDetail").textContent=S.bookError||bookCount+" fresh book snapshots";
-
  $("diagnostics").innerHTML=
   "Gamma last success: "+(S.marketSuccess?new Date(S.marketSuccess).toLocaleTimeString():"Never")+
   "<br>Gamma pages scanned: "+S.gammaPages+
@@ -1457,25 +1022,18 @@ function render(){
   "<br>Market API error: "+esc(S.marketError||"None")+
   "<br>Book API error: "+esc(S.bookError||"None")+
   "<br>Coin feed error: "+esc(S.feedError||"None")+
-  "<br>Markets found: "+marketCount+
-  "<br>Fresh books: "+bookCount+
+  "<br>Markets found: "+marketCount+"<br>Fresh books: "+bookCount+
   "<br>Leaders: BTC / ETH / SOL · ZEC follower-only";
-
- $("clock").textContent=new Date().toLocaleTimeString();
- renderTrades();
+ $("clock").textContent=new Date().toLocaleTimeString();renderTrades();
 }
 
-/* =========================================================
-   STORAGE
-========================================================= */
-
+/* STORAGE */
 function save(){
  try{
   const safeTrades=S.trades.slice(0,300).map(t=>({...t}));
   localStorage.setItem(C.storage,JSON.stringify({trades:safeTrades}));
  }catch(err){log("History save error: "+err.message);}
 }
-
 function load(){
  try{
   const data=JSON.parse(localStorage.getItem(C.storage)||"{}");
@@ -1486,105 +1044,51 @@ function load(){
  }catch(err){log("History load failed: "+err.message);}
 }
 
-/* =========================================================
-   SCHEDULER
-========================================================= */
-
+/* SCHEDULER */
 let busy=false;
-
 async function tick(){
- if(busy)return;
- busy=true;
-
+ if(busy)return;busy=true;
  try{
   const time=now();
-
-  if(time-S.lastDiscovery>C.marketRefresh){
-   S.lastDiscovery=time;
-   discoverMarkets();
-  }
-
-  if(time-S.lastBooks>C.bookRefresh){
-   S.lastBooks=time;
-   refreshBooks();
-  }
-
-  manageTrades();
-  renderSignals();
-  render();
-
-  if(time-S.lastSave>15000){
-   S.lastSave=time;
-   save();
-  }
- }catch(err){
-  log("Main loop error: "+err.message);
- }finally{busy=false;}
+  if(time-S.lastDiscovery>C.marketRefresh){S.lastDiscovery=time;discoverMarkets();}
+  if(time-S.lastBooks>C.bookRefresh){S.lastBooks=time;refreshBooks();}
+  manageTrades();renderSignals();render();
+  if(time-S.lastSave>15000){S.lastSave=time;save();}
+ }catch(err){log("Main loop error: "+err.message);}
+ finally{busy=false;}
 }
 
-/* =========================================================
-   CONTROLS
-========================================================= */
-
+/* CONTROLS */
 function reconnectAll(){
  try{S.coinWS?.close();}catch{}
  try{S.clobWS?.close();}catch{}
-
- S.coinWS=null;
- S.clobWS=null;
- S.lastDiscovery=0;
- S.lastBooks=0;
-
- connectFeed();
- connectClob();
- discoverMarkets();
+ S.coinWS=null;S.clobWS=null;S.lastDiscovery=0;S.lastBooks=0;
+ connectFeed();connectClob();discoverMarkets();
 }
-
 $("refresh").onclick=()=>{
- S.lastDiscovery=0;
- S.lastBooks=0;
- discoverMarkets();
+ S.lastDiscovery=0;S.lastBooks=0;discoverMarkets();
 };
-
 $("restart").onclick=reconnectAll;
-
 $("clearHistory").onclick=()=>{
  if(S.trades.some(t=>t.status==="OPEN")){
-  alert("Close open paper trades before clearing history.");
-  return;
+  alert("Close open paper trades before clearing history.");return;
  }
  if(!confirm("Clear all saved paper history?"))return;
- S.trades=[];
- S.closed=[];
- save();
- renderTrades();
+ S.trades=[];S.closed=[];save();renderTrades();
 };
 
-/* =========================================================
-   STARTUP
-========================================================= */
-
+/* STARTUP */
 load();
 connectFeed();
 connectClob();
 discoverMarkets();
 setInterval(tick,C.scan);
-
-window.addEventListener("online",()=>{
- log("Internet restored.");
- reconnectAll();
-});
-
+window.addEventListener("online",()=>{log("Internet restored.");reconnectAll();});
 document.addEventListener("visibilitychange",()=>{
  if(!document.hidden){
-  connectFeed();
-  connectClob();
-  S.lastDiscovery=0;
-  S.lastBooks=0;
-  discoverMarkets();
+  connectFeed();connectClob();S.lastDiscovery=0;S.lastBooks=0;discoverMarkets();
  }
 });
-
 log("EyeTrade V66 started.");
 log("Gamma discovery: market pages, event markets, public search and direct slugs.");
 log("CLOB market WebSocket: live snapshots and price changes.");
