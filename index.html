@@ -715,86 +715,28 @@ function auditStats(engine=null){
   falseSignals:mature.filter(a=>!a.results[60].success).length};
 }
 
-/* ===================== POLYMARKET DISCOVERY — REPAIRED ===================== */
+/* ===================== POLYMARKET DISCOVERY — V6 METHOD ===================== */
 function arr(x){
  if(Array.isArray(x))return x;
- if(typeof x==="string"){
-  try{const v=JSON.parse(x);return Array.isArray(v)?v:[]}catch{}
- }
+ if(typeof x==="string"){try{const v=JSON.parse(x);return Array.isArray(v)?v:[]}catch{}}
  return[];
 }
-function marketText(m,parent=null){
- return [parent?.slug,parent?.title,parent?.question,parent?.description,
-  m?.slug,m?.question,m?.title,m?.description,m?.groupItemTitle]
-  .filter(Boolean).join(" ").toLowerCase();
-}
-function coinMatches(text,c){
- const names={BTC:["btc","bitcoin"],ETH:["eth","ethereum"],
-  SOL:["sol","solana"],ZEC:["zec","zcash"]};
- const s=String(text||"");
- return (names[c]||[]).some(name=>{
-  const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
-  return new RegExp("(^|[^a-z0-9])"+escaped+"([^a-z0-9]|$)").test(s);
- });
-}
-function timeframeMatches(text,e){
- const s=String(text||"").toLowerCase();
- if(e.id==="5m")return /(^|[^a-z0-9])5m([^a-z0-9]|$)|5[- ]?minute/.test(s);
- if(e.id==="15m")return /(^|[^a-z0-9])15m([^a-z0-9]|$)|15[- ]?minute/.test(s);
- if(e.id==="1h")return /(^|[^a-z0-9])1h([^a-z0-9]|$)|60[- ]?minute|1[- ]?hour/.test(s);
- return false;
-}
-function tokenPair(m){
+function v6TokenPair(m){
  const outcomes=arr(m?.outcomes).map(x=>String(x).trim().toLowerCase());
  const ids=arr(m?.version==="v2"?m?.positionIds:m?.clobTokenIds).map(String);
- const up=outcomes.indexOf("up"),down=outcomes.indexOf("down");
+ if(outcomes.length!==ids.length||!ids.length)return null;
+ const up=outcomes.findIndex(x=>x==="up"),down=outcomes.findIndex(x=>x==="down");
  if(up<0||down<0||!ids[up]||!ids[down])return null;
  return{up:ids[up],down:ids[down]};
 }
-function marketCandidates(root){
- if(!root||typeof root!=="object")return[];
- if(Array.isArray(root.markets))return root.markets.map(m=>({market:m,parent:root}));
- return[{market:root,parent:null}];
+function v6TradableMarket(event){
+ const markets=Array.isArray(event?.markets)?event.markets:[];
+ const eligible=markets.filter(m=>m&&m.active&&!m.closed&&!m.archived&&
+  m.enableOrderBook&&m.acceptingOrders&&(!m.umaResolutionStatus||m.umaResolutionStatus==="initialized")&&v6TokenPair(m));
+ return eligible[0]||null;
 }
-function validateMarket(m,parent,c,e,cycle){
- if(!m||m.closed===true||m.active!==true||m.archived===true)return false;
- if(parent&&(parent.closed===true||parent.active===false||parent.archived===true))return false;
- if(m.enableOrderBook===false||m.acceptingOrders===false)return false;
- if(m.umaResolutionStatus&&m.umaResolutionStatus!=="initialized")return false;
- const text=marketText(m,parent);
- if(!coinMatches(text,c)||!timeframeMatches(text,e))return false;
- if(!tokenPair(m))return false;
- const startValue=m.startDate||parent?.startDate||m.eventStartTime||parent?.eventStartTime;
- const endValue=m.endDate||parent?.endDate||m.endDateIso||parent?.endDateIso;
- const start=startValue?Date.parse(startValue):NaN;
- const end=endValue?Date.parse(endValue):NaN;
- // Check the actual active window when dates are supplied. A missing date
- // is allowed because some Gamma event wrappers omit child-market dates.
- if(finite(end)&&end<=now())return false;
- if(finite(start)&&finite(end)){
-  const tolerance=Math.max(45000,e.ms*.35);
-  if(Math.abs(start-cycle*1000)>tolerance)return false;
-  if(end<=start||end-start>e.ms*1.6)return false;
- }
- return true;
-}
-function parseMarket(data,c,e,cycle){
- const roots=Array.isArray(data)?data:[data];
- for(const root of roots){
-  for(const item of marketCandidates(root)){
-   const m=item.market,parent=item.parent;
-   if(!validateMarket(m,parent,c,e,cycle))continue;
-   const pair=tokenPair(m);if(!pair)continue;
-   const startValue=m.startDate||parent?.startDate||m.eventStartTime||parent?.eventStartTime;
-   const endValue=m.endDate||parent?.endDate||m.endDateIso||parent?.endDateIso;
-   const start=startValue?Date.parse(startValue):cycle*1000;
-   const end=endValue?Date.parse(endValue):cycle*1000+e.ms;
-   if(!finite(end)||end<=now())continue;
-   return{market:m,parent,up:pair.up,down:pair.down,start,end,cycle,
-    identity:String(m.conditionId||m.id||m.slug||parent?.id||parent?.slug||pair.up)};
-  }
- }
- return null;
+function marketIdentity(m,event,pair){
+ return String(m.conditionId||m.id||m.slug||event?.id||event?.slug||pair.up);
 }
 async function fetchJSON(url){
  const controller=new AbortController();
@@ -814,31 +756,32 @@ function marketSlugs(c,e,cycle){
 }
 async function discoverOne(c,e,cycle){
  const errors=[];
- // Same market path as the working V6 bot: resolve the exact current
- // event slug, then select its active, tradable child market.
  for(const slugValue of marketSlugs(c,e,cycle)){
+  const url="https://gamma-api.polymarket.com/events/slug/"+encodeURIComponent(slugValue);
   try{
-   const data=await fetchJSON("https://gamma-api.polymarket.com/events/slug/"+encodeURIComponent(slugValue));
-   const parsed=parseMarket(data,c,e,cycle);
-   if(parsed)return{...parsed,coin:c,engine:e.id,slug:slugValue};
-   errors.push("event slug returned no matching active UP/DOWN market");
-  }catch(err){errors.push("event slug: "+err.message)}
- }
- // Some Gamma listings expose the child market directly by slug.
- for(const slugValue of marketSlugs(c,e,cycle)){
-  try{
-   const data=await fetchJSON("https://gamma-api.polymarket.com/markets/slug/"+encodeURIComponent(slugValue));
-   const parsed=parseMarket(data,c,e,cycle);
-   if(parsed)return{...parsed,coin:c,engine:e.id,slug:slugValue};
-   errors.push("market slug returned no matching active UP/DOWN market");
-  }catch(err){errors.push("market slug: "+err.message)}
+   const event=await fetchJSON(url);
+   const m=v6TradableMarket(event);
+   if(!m){errors.push(slugValue+": no active tradable child market");continue}
+   const pair=v6TokenPair(m);
+   const start=cycle*1000,end=start+e.ms;
+   const rawStart=m.eventStartTime||m.startDate||event.eventStartTime||event.startDate;
+   const rawEnd=m.endDate||m.endDateIso||event.endDate||event.endDateIso;
+   const parsedStart=rawStart?Date.parse(rawStart):NaN;
+   const parsedEnd=rawEnd?Date.parse(rawEnd):NaN;
+   if(finite(parsedEnd)&&parsedEnd<=now()){
+    errors.push(slugValue+": event market has expired");continue;
+   }
+   return{market:m,parent:event,coin:c,engine:e.id,slug:slugValue,
+    up:pair.up,down:pair.down,start:finite(parsedStart)?parsedStart:start,
+    end:finite(parsedEnd)?parsedEnd:end,cycle,
+    identity:marketIdentity(m,event,pair),version:m.version||"v1"};
+  }catch(err){errors.push(slugValue+": "+err.message)}
  }
  return{notFound:true,errors};
 }
 async function discover(){
  if(S.discoveryBusy)return;
- S.discoveryBusy=true;
- let success=0,attempts=0;const failures=[];
+ S.discoveryBusy=true;let success=0,attempts=0;const failures=[];
  try{
   const jobs=[];
   for(const e of Object.values(S.engines)){
@@ -866,14 +809,14 @@ async function discover(){
   const active=Object.values(S.markets).filter(m=>m&&m.end>now());
   if(success){
    S.lastMarketSuccess=now();S.marketErrors=0;
-   S.marketLastError=failures.slice(0,2).join(" | ");
+   S.marketLastError=failures.slice(0,3).join(" | ");
    setStatus("markets","MARKETS "+active.length,true);
-   log("Gamma V6-style slug discovery: "+success+"/"+attempts+" active markets matched.");
+   log("V6 event-slug discovery: "+success+"/"+attempts+" active tradable markets matched.");
    if(failures.length)log("Gamma unmatched: "+failures.slice(0,3).join(" | "));
   }else{
    S.marketErrors++;S.marketLastError=failures.slice(0,4).join(" | ")||"No matching active markets.";
    setStatus("markets","NO MATCHES",false);
-   log("Gamma V6-style discovery failed: "+S.marketLastError);
+   log("V6-style Gamma discovery failed: "+S.marketLastError);
   }
  }catch(err){
   S.marketErrors++;S.marketLastError=err.message;
@@ -883,7 +826,13 @@ async function discover(){
 }
 
 /* ===================== ORDER BOOKS ===================== */
-async function getBook(token){return fetchJSON("https://clob.polymarket.com/book?token_id="+encodeURIComponent(token))}
+async function getBook(token){
+ if(!token)throw Error("Missing CLOB token ID");
+ const book=await fetchJSON("https://clob.polymarket.com/book?token_id="+encodeURIComponent(token));
+ if(!book||!Array.isArray(book.bids)||!Array.isArray(book.asks))
+  throw Error("CLOB response missing bids/asks");
+ return book;
+}
 function levels(book,side){
  return(book?.[side]||[]).map(x=>({p:Number(x.price),s:Number(x.size)}))
   .filter(x=>finite(x.p)&&finite(x.s)&&x.p>0&&x.p<1&&x.s>0)
