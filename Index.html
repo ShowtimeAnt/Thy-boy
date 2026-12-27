@@ -1,11 +1,10 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#080d18">
-<title>EyeTrade V62 — Accuracy & Execution Intelligence</title>
+<title>EyeTrade V1 — Accuracy & Execution Intelligence</title>
 <style>
 :root{
  --bg:#070c16;--panel:#101a2b;--panel2:#152238;
@@ -107,7 +106,7 @@ summary{cursor:pointer;color:var(--blue);font-weight:800}
   <div class="row">
    <div>
     <div class="brand">EYE<span>TRADE</span></div>
-    <div class="version">V62 / ACCURACY + EXECUTION INTELLIGENCE</div>
+    <div class="version">V1 / ACCURACY + EXECUTION INTELLIGENCE</div>
    </div>
    <div class="toolbar">
     <span class="chip ok">PAPER MODE</span>
@@ -267,6 +266,9 @@ summary{cursor:pointer;color:var(--blue);font-weight:800}
  <div class="row"><h2>PERFORMANCE / CLOSED TRADES</h2><button id="clear">CLEAR CLOSED</button></div>
  <div class="grid">
   <div class="card"><span class="small">CLOSED</span><b id="count">0</b></div>
+  <div class="card"><span class="small">WINS</span><b id="wins" class="green">0</b></div>
+  <div class="card"><span class="small">LOSSES</span><b id="losses" class="red">0</b></div>
+  <div class="card"><span class="small">BREAK-EVEN</span><b id="breakeven">0</b></div>
   <div class="card"><span class="small">WIN RATE</span><b id="rate">—</b></div>
   <div class="card"><span class="small">NET P/L</span><b id="net">$0.00</b></div>
   <div class="card"><span class="small">PROFIT FACTOR</span><b id="pf">—</b></div>
@@ -282,7 +284,7 @@ summary{cursor:pointer;color:var(--blue);font-weight:800}
  <div class="log" id="log"></div>
 </section>
 
-<div class="footer">EYETRADE V62 · PAPER SIMULATION ONLY · NO LIVE ORDERS<br>
+<div class="footer">EYETRADE V1 · PAPER SIMULATION ONLY · NO LIVE ORDERS<br>
 Forward outcomes and simulated fills are estimates. They do not establish future profitability or guarantee executable prices.</div>
 </main>
 
@@ -346,7 +348,7 @@ const CFG={
  priceAge:12000,bookAge:8000,lockGraceMs:12000,
  scanMs:500,bookMs:2200,marketMs:20000,tradeMs:1800,
  maxOpen:2,maxTradeAge:3600000,historyMs:16*60*60*1000,
- auditLimit:1200,storageKey:"eyetrade_v62_intelligence"
+ auditLimit:1200,storageKey:"eyetrade_v1_intelligence"
 };
 
 const $=id=>document.getElementById(id);
@@ -961,7 +963,7 @@ function earlyWarning(e,lock){
  const body=lock.leader+" leading → "+lock.coin+" following | "+e.id+
   " | "+lock.count+"/"+e.confirmations+" | Contract "+(ask===null?"waiting":cents(ask));
  log("EARLY WARNING "+e.id.toUpperCase()+" | "+body);
- notify("EyeTrade V62 — Early Warning",body);
+ notify("EyeTrade V1 — Early Warning",body);
 }
 
 /* ===================== EXPLANATION ===================== */
@@ -1004,7 +1006,7 @@ function displayNextAlert(){
   "<div>Exit fee estimate: "+S.exitFeePct+"%</div>"+
   "<div>Paper fills are based on visible simulated book depth.</div>";
  $("tradeAlert").classList.add("show");
- notify("EyeTrade V62 — Confirmed "+t.direction,t.leader+" → "+t.coin+" | "+t.engine+" | "+cents(t.entry));
+ notify("EyeTrade V1 — Confirmed "+t.direction,t.leader+" → "+t.coin+" | "+t.engine+" | "+cents(t.entry));
 }
 function showTradeAlert(t){S.alertQueue.push(t);displayNextAlert()}
 function dismissTradeAlert(){
@@ -1415,7 +1417,7 @@ function renderAudit(){
  }).join("")||"<tr><td colspan='10'>No detected signal observations yet.</td></tr>";
  const score=[];
  for(const id of Object.keys(CFG.engines)){
-  const as=auditStats(id),trades=S.closed.filter(t=>t.engine===id);
+  const as=auditStats(id),trades=getClosedTrades().filter(t=>t.engine===id);
   const net=trades.reduce((s,t)=>s+(Number(t.pnl)||0),0);
   const detected=S.audits.filter(a=>a.engine===id).length;
   const qualified=S.audits.filter(a=>a.engine===id&&["QUALIFIED","CONFIRMED"].includes(a.status)).length;
@@ -1428,40 +1430,95 @@ function renderAudit(){
  }
  $("scorecard").innerHTML=score.join("");
 }
+
+/* ===================== V1 SCOREKEEPER ===================== */
+function uniqueTrades(list){
+ const seen=new Set();
+ return list.filter(t=>{
+  if(!t||!t.id||seen.has(t.id))return false;
+  seen.add(t.id);
+  return true;
+ });
+}
+function getClosedTrades(){
+ return uniqueTrades(S.closed)
+  .filter(t=>t.status==="CLOSED"&&finite(Number(t.pnl)))
+  .sort((a,b)=>(Number(b.closed)||0)-(Number(a.closed)||0));
+}
+function getTradeScore(){
+ const closed=getClosedTrades();
+ const wins=closed.filter(t=>Number(t.pnl)>0);
+ const losses=closed.filter(t=>Number(t.pnl)<0);
+ const breakeven=closed.filter(t=>Number(t.pnl)===0);
+ const net=closed.reduce((sum,t)=>sum+Number(t.pnl||0),0);
+ const grossWins=wins.reduce((sum,t)=>sum+Number(t.pnl||0),0);
+ const grossLosses=Math.abs(losses.reduce((sum,t)=>sum+Number(t.pnl||0),0));
+ return{
+  closed:closed.length,
+  wins:wins.length,
+  losses:losses.length,
+  breakeven:breakeven.length,
+  rate:closed.length?wins.length/closed.length*100:null,
+  net,
+  grossWins,
+  grossLosses,
+  profitFactor:grossLosses?grossWins/grossLosses:
+   grossWins>0?Infinity:null
+ };
+}
 function renderExecution(){
- const all=[...S.trades,...S.closed];
+ const all=uniqueTrades([...S.trades,...S.closed]);
+ const closed=getClosedTrades();
  const entryFees=all.reduce((s,t)=>s+(Number(t.entryFee)||0),0);
  const exitFees=all.reduce((s,t)=>s+(Number(t.exitFees)||0),0);
- const net=S.closed.reduce((s,t)=>s+(Number(t.pnl)||0),0);
- const partial=S.trades.reduce((s,t)=>s+(t.partialExits?.length||0),0);
- $("feeEntryTotal").textContent=money(entryFees);$("feeExitTotal").textContent=money(exitFees);
- $("realizedNet").textContent=money(net);$("partialCount").textContent=partial;
+ const net=closed.reduce((s,t)=>s+(Number(t.pnl)||0),0);
+ const partial=all.reduce((s,t)=>s+(Array.isArray(t.partialExits)?t.partialExits.length:0),0);
+ $("feeEntryTotal").textContent=money(entryFees);
+ $("feeExitTotal").textContent=money(exitFees);
+ $("realizedNet").textContent=money(net);
+ $("partialCount").textContent=partial;
  $("feeStatus").textContent="FEES: "+S.entryFeePct+"% / "+S.exitFeePct+"% ESTIMATE";
 }
 function renderTrades(){
- const open=openTrades(),closed=S.closed;
+ const open=openTrades();
+ const closed=getClosedTrades();
+ const score=getTradeScore();
+
  $("open").innerHTML=open.map(t=>{
-  const bid=t.current,mark=finite(bid)?t.remainingShares*bid:0;
-  const remainingCost=t.remainingShares*t.entry;
-  const netEst=mark-remainingCost-t.entryFee-t.exitFees;
+  const bid=Number(t.current);
+  const mark=finite(bid)?t.remainingShares*bid:0;
+  const netEst=
+   Number(t.realizedProceeds||0)+mark-
+   Number(t.stake||0)-
+   Number(t.entryFee||0)-
+   Number(t.exitFees||0);
   return `<tr><td>${esc(t.engine)}</td><td>${esc(t.coin)}</td><td>${esc(t.direction)}</td>
-   <td>${cents(t.entry)}</td><td>${cents(bid)}</td><td>${t.remainingShares.toFixed(4)}</td>
+   <td>${cents(t.entry)}</td><td>${cents(bid)}</td><td>${Number(t.remainingShares||0).toFixed(4)}</td>
    <td>${cents(t.target)}</td><td>${cents(t.stop)}</td>
-   <td class="${netEst>=0?"green":"red"}">${money(netEst)}</td><td>${esc(t.underlyingStatus||"OPEN")}</td></tr>`;
+   <td class="${netEst>=0?"green":"red"}">${money(netEst)}</td>
+   <td>${esc(t.underlyingStatus||"OPEN")}</td></tr>`;
  }).join("")||"<tr><td colspan='10'>No open paper trades.</td></tr>";
- const wins=closed.filter(t=>t.pnl>0),losses=closed.filter(t=>t.pnl<0);
- const net=closed.reduce((s,t)=>s+(Number(t.pnl)||0),0);
- const grossWin=wins.reduce((s,t)=>s+t.pnl,0),grossLoss=Math.abs(losses.reduce((s,t)=>s+t.pnl,0));
- $("count").textContent=closed.length;$("rate").textContent=closed.length?(wins.length/closed.length*100).toFixed(1)+"%":"—";
- $("net").textContent=money(net);$("net").className=net>=0?"green":"red";
- $("pf").textContent=grossLoss?(grossWin/grossLoss).toFixed(2):grossWin?"∞":"—";
+
+ $("count").textContent=score.closed;
+ $("wins").textContent=score.wins;
+ $("losses").textContent=score.losses;
+ $("breakeven").textContent=score.breakeven;
+ $("rate").textContent=score.rate===null?"—":score.rate.toFixed(1)+"%";
+ $("net").textContent=money(score.net);
+ $("net").className=score.net>=0?"green":"red";
+ $("pf").textContent=score.profitFactor===null?"—":
+  score.profitFactor===Infinity?"∞":score.profitFactor.toFixed(2);
+
  $("history").innerHTML=closed.slice(0,100).map(t=>{
   const x=t.explanation?.exit;
-  return `<tr><td>${new Date(t.closed).toLocaleTimeString()}</td><td>${esc(t.engine)}</td>
-   <td>${esc(t.coin)}</td><td>${esc(t.direction)}</td><td>${esc(t.leader)}</td>
-   <td>${cents(t.entry)}</td><td>${cents(t.exit)}</td>
-   <td class="${t.pnl>=0?"green":"red"}">${money(t.pnl)}</td>
-   <td>${Number(t.realizedShares||0).toFixed(3)}</td><td>${esc(t.reason)}</td>
+  const pnl=Number(t.pnl)||0;
+  return `<tr>
+   <td>${t.closed?new Date(t.closed).toLocaleTimeString():"—"}</td>
+   <td>${esc(t.engine)}</td><td>${esc(t.coin)}</td><td>${esc(t.direction)}</td>
+   <td>${esc(t.leader)}</td><td>${cents(t.entry)}</td><td>${cents(t.exit)}</td>
+   <td class="${pnl>0?"green":pnl<0?"red":"gold"}">${money(pnl)}</td>
+   <td>${Number(t.realizedShares||0).toFixed(3)}</td>
+   <td>${esc(t.reason)}</td>
    <td><details><summary>WHY / AUDIT</summary><div class="small">
     <b>ENTRY</b><br>${esc(t.explanation?.summary||"No explanation")}<br>
     ${(t.explanation?.lines||[]).map(esc).join("<br>")}
@@ -1472,7 +1529,8 @@ function renderTrades(){
     <br>Underlying: ${esc(x?.underlying||"—")}
     <br>Peak: ${x?esc(pct(x.peakReturn)):"—"}
     <br>Duration: ${x?esc(x.durationSeconds.toFixed(1)+"s"):"—"}
-   </div></details></td></tr>`;
+   </div></details></td>
+  </tr>`;
  }).join("")||"<tr><td colspan='11'>No completed trades.</td></tr>";
 }
 
@@ -1494,27 +1552,69 @@ function validTrade(t){
 }
 function loadHistory(){
  try{
-  const raw=localStorage.getItem(CFG.storageKey);if(!raw)return;
+  const raw=localStorage.getItem(CFG.storageKey);
+  if(!raw)return;
   const d=JSON.parse(raw);
-  if(Array.isArray(d.trades))S.trades=d.trades.filter(validTrade).map(t=>({
-   ...t,initialShares:Number(t.initialShares??t.shares),
-   remainingShares:Number(t.remainingShares??t.shares),
-   realizedProceeds:Number(t.realizedProceeds)||0,
-   entryFee:Number(t.entryFee)||0,exitFees:Number(t.exitFees)||0,
-   realizedShares:Number(t.realizedShares)||0,partialExits:Array.isArray(t.partialExits)?t.partialExits:[]
-  }));
-  if(Array.isArray(d.closed))S.closed=d.closed.filter(t=>t&&t.status==="CLOSED"&&finite(Number(t.pnl))&&finite(Number(t.closed)));
-  if(Array.isArray(d.audits))S.audits=d.audits.filter(a=>a&&typeof a.key==="string"&&a.baseFollower>0&&a.baseLeader>0);
+
+  if(Array.isArray(d.trades)){
+   S.trades=uniqueTrades(d.trades.filter(validTrade)).map(t=>({
+    ...t,
+    initialShares:Number(t.initialShares??t.shares)||0,
+    remainingShares:Number(t.remainingShares??t.shares)||0,
+    realizedProceeds:Number(t.realizedProceeds)||0,
+    entryFee:Number(t.entryFee)||0,
+    exitFees:Number(t.exitFees)||0,
+    realizedShares:Number(t.realizedShares)||0,
+    partialExits:Array.isArray(t.partialExits)?t.partialExits:[]
+   }));
+  }
+
+  if(Array.isArray(d.closed)){
+   S.closed=uniqueTrades(d.closed.filter(t=>
+    t&&t.status==="CLOSED"&&
+    finite(Number(t.pnl))&&finite(Number(t.closed))
+   ));
+  }else{
+   S.closed=S.trades.filter(t=>t.status==="CLOSED");
+  }
+
+  // Restore any completed trades missing from the separate closed list.
+  const closedIds=new Set(S.closed.map(t=>t.id));
+  for(const t of S.trades){
+   if(t.status==="CLOSED"&&!closedIds.has(t.id)){
+    S.closed.push(t);
+    closedIds.add(t.id);
+   }
+  }
+
+  if(Array.isArray(d.audits)){
+   S.audits=d.audits.filter(a=>
+    a&&typeof a.key==="string"&&a.baseFollower>0&&a.baseLeader>0
+   );
+  }
+
   if(d.settings){
    S.entryFeePct=clamp(Number(d.settings.entryFeePct)||0,0,20);
    S.exitFeePct=clamp(Number(d.settings.exitFeePct)||0,0,20);
-   if(finite(Number(d.settings.stake)))CFG.stake=clamp(Number(d.settings.stake),1,1000);
-   if(finite(Number(d.settings.minSample)))S.minSample=clamp(Number(d.settings.minSample),5,500);
+   if(finite(Number(d.settings.stake))){
+    CFG.stake=clamp(Number(d.settings.stake),1,1000);
+   }
+   if(finite(Number(d.settings.minSample))){
+    S.minSample=clamp(Number(d.settings.minSample),5,500);
+   }
   }
-  $("entryFee").value=S.entryFeePct;$("exitFee").value=S.exitFeePct;
-  $("stakeInput").value=CFG.stake;$("sampleInput").value=S.minSample;
-  log("V62 paper history and audit restored.");
- }catch(err){log("History restore error: "+err.message)}
+
+  CFG.stakeLimit=CFG.stake;
+  $("entryFee").value=S.entryFeePct;
+  $("exitFee").value=S.exitFeePct;
+  $("stakeInput").value=CFG.stake;
+  $("sampleInput").value=S.minSample;
+
+  saveHistory();
+  log("EyeTrade V1 paper history and scorekeeper restored.");
+ }catch(err){
+  log("History restore error: "+err.message);
+ }
 }
 
 /* ===================== MAIN RENDER / LOOP ===================== */
@@ -1548,14 +1648,16 @@ $("applySettings").onclick=()=>{
  if(![entry,exit,stake,sample].every(finite)||entry<0||exit<0||entry>20||exit>20||stake<1||stake>1000||sample<5||sample>500){
   alert("Check your assumptions. Fees must be 0–20%, stake $1–$1,000, sample 5–500.");return;
  }
- S.entryFeePct=entry;S.exitFeePct=exit;CFG.stake=stake;CFG.stakeLimit=stake;S.minSample=Math.floor(sample);
+ S.entryFeePct=entry;S.exitFeePct=exit;
+ CFG.stake=stake;CFG.stakeLimit=stake;S.minSample=Math.floor(sample);
  saveHistory();render();
  log("Execution assumptions updated: entry fee "+entry+"%, exit fee "+exit+"%, stake $"+stake+".");
 };
 $("clear").onclick=()=>{
  if(openCount()){alert("Close open paper positions first.");return}
- if(!confirm("Clear completed EyeTrade paper history and accuracy audit?"))return;
- S.closed=[];S.trades=[];S.audits=[];saveHistory();render();
+ if(!confirm("Clear completed EyeTrade V1 paper history and accuracy audit?"))return;
+ S.closed=[];S.trades=[];S.audits=[];
+ saveHistory();render();
 };
 $("clearLog").onclick=()=>{S.logs=[];$("log").innerHTML=""};
 $("notifyBtn").onclick=async()=>{
@@ -1564,7 +1666,7 @@ $("notifyBtn").onclick=async()=>{
   const permission=await Notification.requestPermission();
   if(permission==="granted"){
    $("notifyBtn").textContent="ALERTS ENABLED";$("notifyBtn").classList.add("btn-green");
-   notify("EyeTrade V62","Desktop alerts enabled.");log("Desktop notifications enabled.");
+   notify("EyeTrade V1","Desktop alerts enabled.");log("Desktop notifications enabled.");
   }else{$("notifyBtn").textContent="ALERTS BLOCKED";log("Notification permission was not granted.")}
  }catch(err){log("Notification error: "+err.message)}
 };
@@ -1589,12 +1691,13 @@ window.addEventListener("online",()=>{
 document.addEventListener("visibilitychange",()=>{
  if(!document.hidden){log("Page resumed; checking market connections.");connect();discover();refreshBooks()}
 });
-log("EyeTrade V62 initialized.");
+log("EyeTrade V1 initialized.");
 log("Independent 5M / 15M / 1H engines enabled.");
 log("BTC / ETH / SOL compete dynamically as leaders.");
 log("ZEC remains follower-only across all engines.");
 log("Signal accuracy lab enabled: 5 / 15 / 30 / 60 / 300 second outcomes.");
 log("Execution simulator enabled: configurable fees and partial exits.");
+log("Win/loss scorekeeper enabled: unique completed trades, net P/L and profit factor.");
 log("Market identity checks and stale-book rejection enabled.");
 log("Paper mode only. No wallet connection or automatic orders.");
 </script>
