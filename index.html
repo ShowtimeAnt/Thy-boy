@@ -367,7 +367,7 @@ const S={
  ws:null,scanBusy:false,bookBusy:false,discoveryBusy:false,tradeBusy:false,
  alertQueue:[],alertActive:null,lastData:0,lastDiscovery:0,lastBook:0,
  lastTradeUpdate:0,lastPersist:0,lastMarketSuccess:0,lastBookSuccess:0,
- marketErrors:0,marketLastError:"",bookErrors:0,feedReconnects:0,
+ marketErrors:0,marketLastError:"",bookErrors:0,bookLastError:"",feedReconnects:0,
  sound:false,audio:null,entryFeePct:0,exitFeePct:0,minSample:30,
  stats:{
   detected:0,qualified:0,confirmed:0,entered:0,rejected:0,
@@ -938,17 +938,19 @@ function sellFillPartial(book,shares){
 }
 async function refreshBooks(){
  if(S.bookBusy)return;
- S.bookBusy=true;let successes=0,errors=0;
+ S.bookBusy=true;let successes=0,errors=0;const errorMessages=[];
  try{
   const requests=new Map();
-  for(const e of Object.values(S.engines)){
-   const target=e.lock||e.candidate;
-   if(!target)continue;
-   const key=e.id+"|"+target.coin,market=S.markets[key];
+  // Prime both sides of every discovered market. Do not wait for a signal
+  // candidate: signal qualification itself needs a fresh order book.
+  for(const [key,market] of Object.entries(S.markets)){
    if(!market||market.end<=now())continue;
-   const direction=target.direction,token=direction==="UP"?market.up:market.down;
-   requests.set(key+"|"+direction,{key,direction,token,identity:market.identity});
+   for(const direction of ["UP","DOWN"]){
+    const token=direction==="UP"?market.up:market.down;
+    if(token)requests.set(key+"|"+direction,{key,direction,token,identity:market.identity});
+   }
   }
+  // Keep refreshing books for existing paper positions even if discovery rolls.
   for(const t of openTrades()){
    if(t.token)requests.set("trade|"+t.id,{key:"trade|"+t.id,direction:t.direction,
     token:t.token,identity:t.marketIdentity,trade:t});
@@ -956,20 +958,26 @@ async function refreshBooks(){
   const jobs=[...requests.values()].map(async item=>{
    try{
     const book=await getBook(item.token);
+    if(!book||!Array.isArray(book.bids)||!Array.isArray(book.asks))
+     throw Error("CLOB returned a book without bids/asks");
     if(item.trade){item.trade.lastBook=book;item.trade.lastBookTime=now();item.trade.lastBookError=null}
     else if(S.markets[item.key]?.identity===item.identity){
      S.books[item.key+"|"+item.direction]={book,token:item.token,identity:item.identity,time:now()};
     }
     successes++;
    }catch(err){
-    errors++;if(item.trade)item.trade.lastBookError=err.message;
+    errors++;errorMessages.push(item.key+" "+item.direction+": "+err.message);
+    if(item.trade)item.trade.lastBookError=err.message;
    }
   });
   await Promise.all(jobs);
   if(successes)S.lastBookSuccess=now();
   S.bookErrors+=errors;
+  S.bookLastError=errorMessages[0]||"";
   const count=Object.values(S.books).filter(x=>now()-x.time<CFG.bookAge).length;
-  setStatus("books","BOOKS "+count,count>0);
+  setStatus("books",count?"BOOKS "+count:(errors?"BOOK ERROR":"BOOKS WAITING"),count>0);
+  if(errors&&S.bookErrors===errors)log("CLOB order-book request failed: "+S.bookLastError);
+  else if(successes&&S.lastBookSuccess===now())log("CLOB books refreshed: "+successes+" successful, "+errors+" errors.");
  }finally{S.bookBusy=false}
 }
 
@@ -1466,7 +1474,7 @@ function renderDiagnostics(){
  const freshBooks=Object.values(S.books).filter(x=>now()-x.time<CFG.bookAge).length;
  $("healthBook").textContent=freshBooks?"LIVE":"WAITING";
  $("healthBook").className=freshBooks?"green":"gold";
- $("healthBookSub").textContent=freshBooks+" fresh books · "+S.bookErrors+" request errors";
+ $("healthBookSub").textContent=freshBooks+" fresh books · "+S.bookErrors+" request errors"+(S.bookLastError?" · last: "+S.bookLastError.slice(0,110):"");
  const ready=CFG.coins.filter(c=>S.historyReady[c]).length;
  $("healthHistory").textContent=ready+"/4";$("healthHistory").className=ready===4?"green":"gold";
  $("healthHistorySub").textContent=Object.keys(S.historyErrors).length?"Some history unavailable":"Historical candles loaded";
