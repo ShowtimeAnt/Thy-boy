@@ -367,7 +367,7 @@ const S={
  ws:null,scanBusy:false,bookBusy:false,discoveryBusy:false,tradeBusy:false,
  alertQueue:[],alertActive:null,lastData:0,lastDiscovery:0,lastBook:0,
  lastTradeUpdate:0,lastPersist:0,lastMarketSuccess:0,lastBookSuccess:0,
- marketErrors:0,bookErrors:0,feedReconnects:0,
+ marketErrors:0,marketLastError:"",bookErrors:0,feedReconnects:0,
  sound:false,audio:null,entryFeePct:0,exitFeePct:0,minSample:30,
  stats:{
   detected:0,qualified:0,confirmed:0,entered:0,rejected:0,
@@ -715,95 +715,155 @@ function auditStats(engine=null){
   falseSignals:mature.filter(a=>!a.results[60].success).length};
 }
 
-/* ===================== POLYMARKET DISCOVERY ===================== */
+/* ===================== POLYMARKET DISCOVERY — REPAIRED ===================== */
 function arr(x){
  if(Array.isArray(x))return x;
- if(typeof x==="string"){try{const v=JSON.parse(x);return Array.isArray(v)?v:[]}catch{}}
+ if(typeof x==="string"){
+  try{const v=JSON.parse(x);return Array.isArray(v)?v:[]}catch{}
+ }
  return[];
 }
-function marketText(m){
- return [m.slug,m.question,m.title,m.description,m.groupItemTitle].filter(Boolean).join(" ").toLowerCase();
+function marketText(m,parent=null){
+ return [parent?.slug,parent?.title,parent?.question,parent?.description,
+  m?.slug,m?.question,m?.title,m?.description,m?.groupItemTitle]
+  .filter(Boolean).join(" ").toLowerCase();
 }
-function validateMarket(m,c,e,cycle){
- if(!m||m.closed===true||m.active===false)return false;
- const text=marketText(m);
- const coin=c.toLowerCase();
- const coinNames={btc:["btc","bitcoin"],eth:["eth","ethereum"],sol:["sol","solana"],zec:["zec","zcash"]};
- if(!coinNames[coin].some(x=>text.includes(x)))return false;
- if(!/(up|down)/i.test(text))return false;
- const slug=String(m.slug||"").toLowerCase();
- const hasTf=slug.includes(e.slug)||text.includes(e.id);
- if(!hasTf)return false;
- const outcomes=arr(m.outcomes).map(x=>String(x).toLowerCase());
- const ids=arr(m.clobTokenIds);
+function coinMatches(text,c){
+ const names={BTC:["btc","bitcoin"],ETH:["eth","ethereum"],
+  SOL:["sol","solana"],ZEC:["zec","zcash"]};
+ const s=String(text||"");
+ return (names[c]||[]).some(name=>{
+  const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  return new RegExp("(^|[^a-z0-9])"+escaped+"([^a-z0-9]|$)").test(s);
+ });
+}
+function timeframeMatches(text,e){
+ const s=String(text||"").toLowerCase();
+ if(e.id==="5m")return /(^|[^a-z0-9])5m([^a-z0-9]|$)|5[- ]?minute/.test(s);
+ if(e.id==="15m")return /(^|[^a-z0-9])15m([^a-z0-9]|$)|15[- ]?minute/.test(s);
+ if(e.id==="1h")return /(^|[^a-z0-9])1h([^a-z0-9]|$)|60[- ]?minute|1[- ]?hour/.test(s);
+ return false;
+}
+function tokenPair(m){
+ const outcomes=arr(m?.outcomes).map(x=>String(x).trim().toLowerCase());
+ const ids=arr(m?.clobTokenIds).map(String);
  const up=outcomes.indexOf("up"),down=outcomes.indexOf("down");
- if(up<0||down<0||!ids[up]||!ids[down])return false;
- const start=m.startDate?Date.parse(m.startDate):null;
- const end=m.endDate?Date.parse(m.endDate):null;
+ if(up<0||down<0||!ids[up]||!ids[down])return null;
+ return{up:ids[up],down:ids[down]};
+}
+function marketCandidates(root){
+ if(!root||typeof root!=="object")return[];
+ if(Array.isArray(root.markets))return root.markets.map(m=>({market:m,parent:root}));
+ return[{market:root,parent:null}];
+}
+function validateMarket(m,parent,c,e,cycle){
+ if(!m||m.closed===true||m.active===false)return false;
+ if(parent&&(parent.closed===true||parent.active===false))return false;
+ const text=marketText(m,parent);
+ if(!coinMatches(text,c)||!timeframeMatches(text,e))return false;
+ if(!tokenPair(m))return false;
+ const startValue=m.startDate||parent?.startDate||m.eventStartTime||parent?.eventStartTime;
+ const endValue=m.endDate||parent?.endDate||m.endDateIso||parent?.endDateIso;
+ const start=startValue?Date.parse(startValue):NaN;
+ const end=endValue?Date.parse(endValue):NaN;
+ // Check the actual active window when dates are supplied. A missing date
+ // is allowed because some Gamma event wrappers omit child-market dates.
+ if(finite(end)&&end<=now())return false;
  if(finite(start)&&finite(end)){
-  const expectedStart=cycle*1000;
-  const tolerance=e.ms*.35;
-  if(Math.abs(start-expectedStart)>tolerance)return false;
-  if(end<=start||end-start>e.ms*1.5)return false;
+  const tolerance=Math.max(45000,e.ms*.35);
+  if(Math.abs(start-cycle*1000)>tolerance)return false;
+  if(end<=start||end-start>e.ms*1.6)return false;
  }
  return true;
 }
 function parseMarket(data,c,e,cycle){
  const roots=Array.isArray(data)?data:[data];
  for(const root of roots){
-  if(!root)continue;
-  const list=[
-   ...(Array.isArray(root.markets)?root.markets:[]),
-   ...(Array.isArray(root.events)?root.events.flatMap(x=>x.markets||[x]):[]),
-   root
-  ];
-  for(const m of list){
-   if(!validateMarket(m,c,e,cycle))continue;
-   const outcomes=arr(m.outcomes).map(x=>String(x).toLowerCase());
-   const ids=arr(m.clobTokenIds),up=outcomes.indexOf("up"),down=outcomes.indexOf("down");
-   return{market:m,up:String(ids[up]),down:String(ids[down])};
+  for(const item of marketCandidates(root)){
+   const m=item.market,parent=item.parent;
+   if(!validateMarket(m,parent,c,e,cycle))continue;
+   const pair=tokenPair(m);if(!pair)continue;
+   const startValue=m.startDate||parent?.startDate||m.eventStartTime||parent?.eventStartTime;
+   const endValue=m.endDate||parent?.endDate||m.endDateIso||parent?.endDateIso;
+   const start=startValue?Date.parse(startValue):cycle*1000;
+   const end=endValue?Date.parse(endValue):cycle*1000+e.ms;
+   if(!finite(end)||end<=now())continue;
+   return{market:m,parent,up:pair.up,down:pair.down,start,end,cycle,
+    identity:String(m.conditionId||m.id||m.slug||parent?.id||parent?.slug||pair.up)};
   }
  }
  return null;
 }
 async function fetchJSON(url){
- const r=await fetch(url,{cache:"no-store"});
- if(!r.ok)throw Error("HTTP "+r.status);
- return r.json();
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),10000);
+ try{
+  const r=await fetch(url,{method:"GET",cache:"no-store",signal:controller.signal,
+   headers:{Accept:"application/json"}});
+  if(!r.ok)throw Error("HTTP "+r.status);
+  const data=await r.json();
+  if(data===null||data===undefined)throw Error("Empty API response");
+  return data;
+ }finally{clearTimeout(timer)}
 }
 function marketSlugs(c,e,cycle){
  const coin=c.toLowerCase();
  return[`${coin}-updown-${e.slug}-${cycle}`,`${coin}-up-or-down-${e.slug}-${cycle}`];
 }
-async function discoverOne(c,e,cycle){
+async function discoverOne(c,e,cycle,sharedRoots=[]){
+ const errors=[];
+ // Fast path: exact slug lookup. Gamma returns event/market arrays here.
  for(const slugValue of marketSlugs(c,e,cycle)){
   const slug=encodeURIComponent(slugValue);
-  const urls=[
-   "https://gamma-api.polymarket.com/events/slug/"+slug,
-   "https://gamma-api.polymarket.com/events?slug="+slug,
-   "https://gamma-api.polymarket.com/markets?slug="+slug
-  ];
-  for(const url of urls){
+  for(const kind of ["events","markets"]){
    try{
-    const parsed=parseMarket(await fetchJSON(url),c,e,cycle);
-    if(parsed)return{...parsed,cycle,end:cycle*1000+e.ms,
-     identity:String(parsed.market.id||parsed.market.conditionId||parsed.market.slug||slugValue)};
-   }catch{}
+    const data=await fetchJSON("https://gamma-api.polymarket.com/"+kind+"?slug="+slug);
+    const parsed=parseMarket(data,c,e,cycle);
+    if(parsed)return{...parsed,coin:c,engine:e.id,slug:slugValue};
+   }catch(err){errors.push(kind+" slug lookup: "+err.message)}
   }
  }
- return null;
+ // Fallback: inspect shared active-event and active-market snapshots. This
+ // catches child markets whose timeframe is described only by the parent.
+ for(const root of sharedRoots){
+  const parsed=parseMarket(root,c,e,cycle);
+  if(parsed)return{...parsed,coin:c,engine:e.id,slug:parsed.market.slug||"active-feed"};
+ }
+ return{notFound:true,errors};
+}
+async function fetchActiveGamma(){
+ const urls=[
+  "https://gamma-api.polymarket.com/events?active=true&closed=false&limit=500&offset=0",
+  "https://gamma-api.polymarket.com/markets?active=true&closed=false&limit=500&offset=0"
+ ];
+ const results=await Promise.allSettled(urls.map(fetchJSON));
+ const roots=[];const errors=[];
+ results.forEach((r,i)=>{
+  if(r.status==="fulfilled"&&Array.isArray(r.value))roots.push(...r.value);
+  else errors.push((i===0?"events":"markets")+": "+(r.reason?.message||"invalid response"));
+ });
+ if(!roots.length)throw Error(errors.join(" | ")||"Gamma active feeds returned no arrays");
+ return{roots,errors};
 }
 async function discover(){
  if(S.discoveryBusy)return;
- S.discoveryBusy=true;let success=0;
+ S.discoveryBusy=true;
+ let success=0,attempts=0;
  try{
+  let sharedRoots=[],feedErrors=[];
+  try{
+   const snapshot=await fetchActiveGamma();
+   sharedRoots=snapshot.roots;feedErrors=snapshot.errors;
+  }catch(err){feedErrors.push(err.message)}
+
   const jobs=[];
   for(const e of Object.values(S.engines)){
    const cycle=Math.floor(now()/e.ms)*e.ms/1000;
    for(const c of CFG.coins){
     jobs.push((async()=>{
-     const result=await discoverOne(c,e,cycle);
-     if(!result)return;
+     attempts++;
+     const result=await discoverOne(c,e,cycle,sharedRoots);
+     if(!result||result.notFound)return;
      success++;
      const key=e.id+"|"+c,old=S.markets[key];
      if(old&&old.identity!==result.identity){
@@ -816,10 +876,21 @@ async function discover(){
    }
   }
   await Promise.all(jobs);
-  S.lastMarketSuccess=success?now():S.lastMarketSuccess;
-  const count=Object.values(S.markets).filter(m=>m.end>now()).length;
-  setStatus("markets","MARKETS "+count,count>0);
-  if(!success)S.marketErrors++;
+  const active=Object.values(S.markets).filter(m=>m&&m.end>now());
+  if(success){
+   S.lastMarketSuccess=now();S.marketErrors=0;S.marketLastError="";
+   setStatus("markets","MARKETS "+active.length,true);
+   log("Gamma discovery: "+success+"/"+attempts+" markets matched; "+sharedRoots.length+" active records inspected.");
+  }else{
+   S.marketErrors++;
+   S.marketLastError=feedErrors[0]||"No matching active markets returned for current timeframe windows.";
+   setStatus("markets","NO MATCHES",false);
+   log("Gamma discovery found no matching markets. "+S.marketLastError);
+  }
+ }catch(err){
+  S.marketErrors++;S.marketLastError=err.message;
+  setStatus("markets","GAMMA ERROR",false);
+  log("Gamma discovery error: "+err.message);
  }finally{S.discoveryBusy=false}
 }
 
@@ -1389,7 +1460,9 @@ function renderDiagnostics(){
  const marketCount=Object.values(S.markets).filter(m=>m.end>now()).length;
  $("healthMarket").textContent=marketCount?"ACTIVE":"WAITING";
  $("healthMarket").className=marketCount?"green":"gold";
- $("healthMarketSub").textContent=marketCount+" active markets · "+S.marketErrors+" failed scans";
+ $("healthMarketSub").textContent=marketCount
+  ?marketCount+" active markets · last success "+(S.lastMarketSuccess?new Date(S.lastMarketSuccess).toLocaleTimeString():"—")
+  :"No matches · "+(S.marketLastError||"Waiting for Gamma response");
  const freshBooks=Object.values(S.books).filter(x=>now()-x.time<CFG.bookAge).length;
  $("healthBook").textContent=freshBooks?"LIVE":"WAITING";
  $("healthBook").className=freshBooks?"green":"gold";
