@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0b0b15">
-<title>EyeTrade V67 — V2 Market Repair</title>
+<title>EyeTrade V66</title>
 <style>
 :root{--bg:#0b0b15;--panel:#151526;--panel2:#201b35;--line:#403253;--txt:#f5f1ff;--muted:#a99cbd;--purple:#bd8aff;--pink:#ff79c8;--green:#43e6a3;--red:#ff667d;--gold:#f6ce78}
 *{box-sizing:border-box}
@@ -42,7 +42,7 @@ footer{text-align:center;color:var(--muted);font-size:10px;padding:20px}
 <body>
 <header>
  <div class="wrap row">
-  <div><div class="brand">EYE<span>TRADE</span></div><div class="sub">V67 · DYNAMIC MARKET INTELLIGENCE</div></div>
+  <div><div class="brand">EYE<span>TRADE</span></div><div class="sub">V66 · DYNAMIC MARKET INTELLIGENCE</div></div>
   <div class="row"><span class="pill green">PAPER MODE ONLY</span><button id="restart">RECONNECT</button></div>
  </div>
 </header>
@@ -92,6 +92,15 @@ footer{text-align:center;color:var(--muted);font-size:10px;padding:20px}
  </section>
 
  <section class="panel">
+  <div class="row"><h2>NOTIFICATION CENTER</h2><div class="row">
+   <button id="enableAlerts">ENABLE PHONE / BROWSER ALERTS</button>
+   <button id="toggleSound">SOUND: OFF</button>
+  </div></div>
+  <div class="small" id="alertStatus">In-app trade popups are active. Enable browser alerts and sound for additional notifications.</div>
+  <div id="notificationHistory" class="log" style="margin-top:10px;max-height:150px">No trade notifications yet.</div>
+ </section>
+
+ <section class="panel">
   <h2>LIVE SIGNALS</h2>
   <div class="small">BTC, ETH and SOL can lead. ZEC is follower-only.</div>
   <div id="signalRows"></div>
@@ -120,8 +129,26 @@ footer{text-align:center;color:var(--muted);font-size:10px;padding:20px}
  <section class="panel">
   <details open><summary>DIAGNOSTICS</summary><div class="small" id="diagnostics" style="margin-top:10px">Initializing...</div><div class="log" id="log" style="margin-top:10px"></div></details>
  </section>
- <footer>EYETRADE V67 · PAPER SIMULATION ONLY · NO LIVE ORDERS</footer>
+ <footer>EYETRADE V66 · PAPER SIMULATION ONLY · NO LIVE ORDERS · NOTIFICATIONS REQUIRE PAGE TO REMAIN OPEN</footer>
 </main>
+
+<div id="tradePopup" role="dialog" aria-live="assertive" aria-label="EyeTrade trade notification" style="
+ position:fixed;inset:0;z-index:50;display:none;align-items:center;justify-content:center;
+ padding:16px;background:rgba(5,4,12,.78);backdrop-filter:blur(8px)">
+ <div style="width:min(100%,440px);background:#171426;border:1px solid #bd8aff;border-radius:16px;
+ box-shadow:0 20px 70px #000b;padding:18px">
+  <div class="row"><span class="pill green" id="popupType">PAPER TRADE OPENED</span><button id="popupClose">DISMISS</button></div>
+  <div class="signal green" id="popupTitle" style="margin-top:14px">NEW TRADE</div>
+  <div class="grid" style="margin:12px 0">
+   <div class="stat"><label>TIMEFRAME</label><b id="popupTf">—</b></div>
+   <div class="stat"><label>PAIR</label><b id="popupPair">—</b></div>
+   <div class="stat"><label>DIRECTION</label><b id="popupDirection">—</b></div>
+   <div class="stat"><label>ENTRY / EXIT</label><b id="popupPrice">—</b></div>
+  </div>
+  <div class="small" id="popupReason">—</div>
+  <div class="row" style="margin-top:16px"><span class="pill" id="popupStatus">PAPER SIMULATION</span><button id="popupNext">NEXT NOTIFICATION</button></div>
+ </div>
+</div>
 
 <script>
 "use strict";
@@ -136,7 +163,7 @@ const LEADERS=["BTC","ETH","SOL"];
 const TF={
  "5m":{ms:300000,windows:[1000,3000,5000,10000],impulse:[.006,.012,.017,.025],gap:.010,confirm:3,wait:1800,entryCutoff:4},
  "15m":{ms:900000,windows:[5000,15000,30000,60000],impulse:[.010,.018,.025,.035],gap:.014,confirm:3,wait:1500,entryCutoff:13},
- "1h":{ms:3600000,windows:[60000,300000,900000,3600000],impulse:[.025,.050,.080,.120],gap:.025,confirm:3,wait:5000,entryCutoff:55}
+ "1h":{ms:3600000,windows:[60000,300000,900000,3600000],impulse:[.025,.050,.080,.120],gap:.025,confirm:5,wait:2500,persist:15000,entryCutoff:55}
 };
 
 const C={
@@ -154,7 +181,7 @@ const C={
  maxPrice:.92,
  gammaPageSize:100,
  gammaMaxPages:12,
- storage:"eyetrade_v67_v2_market_repair",
+ storage:"eyetrade_v66_repair",
  restWorkers:5,
  wsPingMs:10000
 };
@@ -188,9 +215,6 @@ const S={
  marketSuccess:0,
  bookSuccess:0,
  gammaScanned:0,
- tokenMarkets:0,
- tokenIdsFound:0,
- rawSample:"No Gamma sample yet",
  gammaPages:0,
  directHits:0,
  eventHits:0,
@@ -306,76 +330,50 @@ function tfMatch(m,tf){
  explicitly Yes/No for that binary question.
 */
 
-function parseArray(x){
- if(Array.isArray(x))return x;
- if(typeof x==="string"){
-  const t=x.trim();
-  if(!t)return[];
-  try{const v=JSON.parse(t);return Array.isArray(v)?v:[];}catch{return[];}
- }
- return[];
+function tokenList(m){
+ let ids=parseArray(m.clobTokenIds);
+ if(!ids.length)ids=parseArray(m.clob_token_ids);
+ if(!ids.length)ids=parseArray(m.tokens).map(x=>x?.token_id||x?.tokenId||"");
+ return ids.map(String);
 }
-
-function idFromItem(x){
- if(typeof x==="string"||typeof x==="number")return String(x).trim();
- if(x&&typeof x==="object"){
-  return String(x.token_id??x.tokenId??x.asset_id??x.assetId??x.positionId??x.position_id??x.id??"").trim();
- }
- return"";
-}
-
-/* Gamma V1 uses clobTokenIds; Protocol V2 uses positionIds.
- Both arrays are index-aligned with outcomes. Do not mistake a
- conditionId/market id for an outcome asset id. */
-function marketAssetIds(m){
- const version=String(m?.version??"").toLowerCase().trim();
- const v2=version==="v2"||version==="2"||version.startsWith("v2-");
- let raw=[];
- if(v2){
-  raw=parseArray(m.positionIds??m.position_ids);
-  if(!raw.length)raw=parseArray(m.clobTokenIds??m.clob_token_ids);
- }else{
-  raw=parseArray(m.clobTokenIds??m.clob_token_ids);
-  if(!raw.length)raw=parseArray(m.positionIds??m.position_ids);
- }
- if(!raw.length)raw=parseArray(m.tokens);
- const ids=raw.map(idFromItem).filter(Boolean);
- return{ids,version:v2?"v2":(version||"v1-or-unspecified"),source:
-  (v2?(m.positionIds||m.position_ids?"positionIds":"clobTokenIds-fallback"):
-       (m.clobTokenIds||m.clob_token_ids?"clobTokenIds":(m.positionIds||m.position_ids?"positionIds-fallback":"tokens")))};
-}
-
-function tokenList(m){return marketAssetIds(m).ids;}
 
 function outcomeList(m){
- let o=m?.outcomes;
+ let o=m.outcomes;
  if(typeof o==="string"){
   try{o=JSON.parse(o);}catch{o=[];}
  }
  if(Array.isArray(o))return o.map(x=>String(x).trim().toLowerCase());
- if(o&&typeof o==="object")return Object.values(o).map(x=>String(x).trim().toLowerCase());
+ if(o&&typeof o==="object")return Object.keys(o).map(x=>x.toLowerCase());
  return[];
 }
 
 function outcomeTokens(m){
- const asset=marketAssetIds(m),ids=asset.ids;
+ const ids=tokenList(m);
  const outcomes=outcomeList(m);
- if(ids.length<2||outcomes.length<2||ids.length!==outcomes.length)return null;
+ if(ids.length<2||outcomes.length<2)return null;
 
  let up=outcomes.findIndex(x=>["up","higher","rise","above"].includes(x));
  let down=outcomes.findIndex(x=>["down","lower","fall","below"].includes(x));
+
  if(up>=0&&down>=0&&ids[up]&&ids[down]){
-  return{UP:ids[up],DOWN:ids[down],mapping:"explicit",version:asset.version,assetSource:asset.source};
+  return{UP:ids[up],DOWN:ids[down],mapping:"explicit"};
  }
 
  const text=marketText(m);
- const directional=/\b(up\s+or\s+down|updown|up\/down|higher\s+or\s+lower)\b/i.test(text);
+ const directional=
+  /\b(up\s+or\s+down|updown|up\/down|higher\s+or\s+lower)\b/i.test(text);
+
  if(directional){
-  const yes=outcomes.indexOf("yes"),no=outcomes.indexOf("no");
+  const yes=outcomes.indexOf("yes");
+  const no=outcomes.indexOf("no");
   if(yes>=0&&no>=0&&ids[yes]&&ids[no]){
-   return{UP:ids[yes],DOWN:ids[no],mapping:"verified-yes-no",version:asset.version,assetSource:asset.source};
+   const question=String(m.question||m.title||"").toLowerCase();
+   if(/\b(up|higher|rise)\b/.test(question)&&/\b(down|lower|fall)\b/.test(question)){
+    return{UP:ids[yes],DOWN:ids[no],mapping:"verified-yes-no"};
+   }
   }
  }
+
  return null;
 }
 
@@ -413,7 +411,7 @@ function normalizeMarket(m){
   end:Date.parse(m.endDate||m.end_date||"")||null,
   slug:m.slug||"",
   question:m.question||m.title||m.slug||"Market",
-  mapping:tok.mapping,version:tok.version,assetSource:tok.assetSource
+  mapping:tok.mapping
  };
 }
 
@@ -610,10 +608,6 @@ async function discoverMarkets(){
 
   S.directHits=direct.length;
   const combined=dedupeMarkets([...direct,...broad,...events,...search]);
-  S.tokenMarkets=combined.filter(m=>marketAssetIds(m).ids.length>=2).length;
-  S.tokenIdsFound=combined.reduce((n,m)=>n+marketAssetIds(m).ids.length,0);
-  const sample=combined.find(m=>m&&typeof m==="object");
-  S.rawSample=sample?JSON.stringify({keys:Object.keys(sample),version:sample.version??null,outcomes:sample.outcomes??null,clobTokenIds:sample.clobTokenIds??null,positionIds:sample.positionIds??null,tokens:sample.tokens??null}).slice(0,1100):"No market object returned";
   const next={};
 
   for(const tf of Object.keys(TF)){
@@ -1091,6 +1085,97 @@ function signalFor(tf,e){
  return candidates[0]||null;
 }
 
+
+/* =========================================================
+   TRADE NOTIFICATION ENGINE
+========================================================= */
+const N={queue:[],active:null,sound:false,items:[],seen:new Set()};
+function notificationRecord(kind,t,detail){
+ const item={id:t.id+"|"+kind,kind,tf:t.tf,coin:t.coin,leader:t.leader,
+  direction:t.direction,price:kind==="ENTRY"?t.entry:t.exit,reason:detail||t.reason||"",
+  time:now()};
+ if(N.seen.has(item.id))return;
+ N.seen.add(item.id);
+ N.items.unshift(item);N.items=N.items.slice(0,40);
+ try{localStorage.setItem(C.storage+"_notifications",JSON.stringify(N.items));}catch{}
+ renderNotificationHistory();
+ N.queue.push(item);showNextNotification();
+ if(N.sound)playTradeSound(kind);
+ if("Notification" in window&&Notification.permission==="granted"){
+  try{new Notification("EyeTrade · "+(kind==="ENTRY"?"TRADE OPENED":"TRADE CLOSED"),{
+   body:item.tf.toUpperCase()+" · "+item.leader+" → "+item.coin+" · "+item.direction+
+    " · "+(kind==="ENTRY"?"Entry ":"Exit ")+cents(item.price)+(item.reason?" · "+item.reason:""),
+   tag:item.id
+  });}catch(err){log("Browser notification failed: "+err.message);}
+ }
+}
+function renderNotificationHistory(){
+ const el=$("notificationHistory");if(!el)return;
+ el.innerHTML=N.items.slice(0,20).map(n=>
+  "<div><b class='"+(n.kind==="ENTRY"?"green":"gold")+"'>"+n.kind+"</b> · "+
+  esc(n.tf.toUpperCase())+" · "+esc(n.leader)+" → "+esc(n.coin)+" · "+
+  esc(n.direction)+" · "+cents(n.price)+" · "+new Date(n.time).toLocaleTimeString()+
+  (n.reason?" · "+esc(n.reason):"")+"</div>"
+ ).join("")||"No trade notifications yet.";
+}
+function showNextNotification(){
+ if(N.active||!N.queue.length)return;
+ N.active=N.queue.shift();
+ const n=N.active;
+ $("popupType").textContent=n.kind==="ENTRY"?"PAPER TRADE OPENED":"PAPER TRADE CLOSED";
+ $("popupTitle").textContent=n.kind==="ENTRY"?"NEW TRADE ENTERED":"TRADE EXITED";
+ $("popupTitle").className="signal "+(n.kind==="ENTRY"?"green":(n.reason==="TARGET"?"green":"gold"));
+ $("popupTf").textContent=n.tf.toUpperCase();
+ $("popupPair").textContent=n.leader+" → "+n.coin;
+ $("popupDirection").textContent=n.direction;
+ $("popupPrice").textContent=cents(n.price);
+ $("popupReason").textContent=n.kind==="ENTRY"
+  ?"Confirmed paper entry. Leader: "+n.leader+". Follower: "+n.coin+". "+(n.reason||"Entry conditions passed.")
+  :"Exit reason: "+(n.reason||"Position closed")+".";
+ $("popupStatus").textContent=n.kind==="ENTRY"?"PAPER POSITION OPEN":"PAPER POSITION CLOSED";
+ $("tradePopup").style.display="flex";
+}
+function dismissTradeAlert(){
+ $("tradePopup").style.display="none";N.active=null;showNextNotification();
+}
+function playTradeSound(kind){
+ try{
+  const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+  const ctx=new AC(),osc=ctx.createOscillator(),gain=ctx.createGain();
+  osc.type="sine";osc.frequency.value=kind==="ENTRY"?880:520;
+  gain.gain.setValueAtTime(.0001,ctx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(.16,ctx.currentTime+.025);
+  gain.gain.exponentialRampToValueAtTime(.0001,ctx.currentTime+.28);
+  osc.connect(gain);gain.connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+.3);
+  osc.onended=()=>ctx.close();
+ }catch(err){log("Sound alert unavailable: "+err.message);}
+}
+async function enableBrowserAlerts(){
+ if(!("Notification" in window)){
+  $("alertStatus").textContent="This browser does not support web notifications. In-app popups still work.";
+  return;
+ }
+ try{
+  const permission=await Notification.requestPermission();
+  $("alertStatus").textContent=permission==="granted"
+   ?"Browser notifications enabled. Keep the page open for live alerts."
+   :"Browser notifications were not enabled; in-app popups remain active.";
+ }catch(err){$("alertStatus").textContent="Notification permission error: "+err.message;}
+}
+try{
+ const saved=JSON.parse(localStorage.getItem(C.storage+"_notifications")||"[]");
+ if(Array.isArray(saved)){N.items=saved.slice(0,40);N.seen=new Set(N.items.map(x=>x.id));}
+}catch{}
+renderNotificationHistory();
+$("enableAlerts").onclick=enableBrowserAlerts;
+$("toggleSound").onclick=()=>{
+ N.sound=!N.sound;
+ $("toggleSound").textContent="SOUND: "+(N.sound?"ON":"OFF");
+ if(N.sound)playTradeSound("ENTRY");
+};
+$("popupClose").onclick=dismissTradeAlert;
+$("popupNext").onclick=dismissTradeAlert;
+
 /* =========================================================
    PAPER EXECUTION
 ========================================================= */
@@ -1137,7 +1222,7 @@ function maybeEnter(tf,signal){
  const key=cycle+"|"+signal.leader+"|"+signal.coin+"|"+signal.direction;
 
  if(!state.lock||state.lock.key!==key){
-  state.lock={key,count:1,last:now(),lastPriceTime:signal.leaderData.time,...signal};
+  state.lock={key,count:1,started:now(),last:now(),lastPriceTime:signal.leaderData.time,...signal};
   return;
  }
 
@@ -1151,6 +1236,7 @@ function maybeEnter(tf,signal){
  }
 
  if(lock.count<e.confirm)return;
+ if(e.persist&&now()-lock.started<e.persist)return;
 
  const elapsed=(now()-cycle)/60000;
  if(elapsed>e.entryCutoff)return;
@@ -1187,6 +1273,7 @@ function maybeEnter(tf,signal){
  S.trades.unshift(trade);
  save();
  log("PAPER ENTRY "+tf+" "+signal.coin+" "+signal.direction+" @ "+cents(trade.entry));
+ notificationRecord("ENTRY",trade,"Confirmed lag setup · liquid verified book · simulated fill");
 }
 
 function manageTrades(){
@@ -1229,6 +1316,7 @@ function manageTrades(){
 
   S.closed.unshift(trade);
   log("PAPER CLOSE "+trade.coin+" "+reason+" "+cash(trade.pnl));
+  notificationRecord("EXIT",trade,reason+" · Net P/L "+cash(trade.pnl));
   save();
  }
 }
@@ -1262,7 +1350,7 @@ function renderMarkets(){
 
    rows.push("<tr>"+
     "<td>"+tf+"</td><td>"+coin+"</td>"+
-    "<td title='"+title+"'>"+(market.mapping==="verified-yes-no"?"YES/NO · ":"EXPLICIT · ")+String(market.version||"").toUpperCase()+" · "+market.assetSource+"</td>"+
+    "<td title='"+title+"'>"+(market.mapping==="verified-yes-no"?"YES/NO MAP":"FOUND")+"</td>"+
     "<td>"+bookText(up,"bids")+"</td><td>"+bookText(up,"asks")+"</td><td>"+midpointText(up)+"</td>"+
     "<td>"+bookText(down,"bids")+"</td><td>"+bookText(down,"asks")+"</td><td>"+midpointText(down)+"</td>"+
     "</tr>");
@@ -1360,9 +1448,6 @@ function render(){
   "Gamma last success: "+(S.marketSuccess?new Date(S.marketSuccess).toLocaleTimeString():"Never")+
   "<br>Gamma pages scanned: "+S.gammaPages+
   "<br>Gamma market records scanned: "+S.gammaScanned+
-  "<br>Records with 2+ outcome IDs: "+S.tokenMarkets+
-  "<br>Outcome IDs extracted: "+S.tokenIdsFound+
-  "<br>Gamma sample fields: "+esc(S.rawSample)+
   "<br>Event market records: "+S.eventHits+
   "<br>Direct slug results: "+S.directHits+
   "<br>CLOB WebSocket: "+(S.clobConnected?"Connected":"Disconnected")+
@@ -1500,7 +1585,7 @@ document.addEventListener("visibilitychange",()=>{
  }
 });
 
-log("EyeTrade V67 started.");
+log("EyeTrade V66 started.");
 log("Gamma discovery: market pages, event markets, public search and direct slugs.");
 log("CLOB market WebSocket: live snapshots and price changes.");
 log("REST order-book fallback remains enabled.");
