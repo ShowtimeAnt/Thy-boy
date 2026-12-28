@@ -1,11 +1,10 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <meta name="theme-color" content="#0b0b15">
-<title>EyeTrade V68</title>
+<title>EyeTrade V68 · 85% Leader Gate</title>
 <style>
 :root{
 --bg:#0b0b15;--panel:#151526;--panel2:#201b35;
@@ -59,7 +58,7 @@ footer{text-align:center;color:var(--muted);font-size:10px;padding:20px}
 <div class="wrap row">
 <div>
 <div class="brand">EYE<span>TRADE</span></div>
-<div class="sub">V68 · DYNAMIC INTELLIGENCE & AUDIT ENGINE</div>
+<div class="sub">V68 · 85% LEADER GATE · DYNAMIC INTELLIGENCE & AUDIT ENGINE</div>
 </div>
 <div class="row">
 <span class="pill green">PAPER MODE ONLY</span>
@@ -194,7 +193,7 @@ footer{text-align:center;color:var(--muted);font-size:10px;padding:20px}
 </details>
 </section>
 
-<footer>EYETRADE V68 · PAPER SIMULATION ONLY · NO LIVE ORDERS · NOTIFICATIONS REQUIRE PAGE TO REMAIN OPEN</footer>
+<footer>EYETRADE V68 · 85% LEADER GATE · PAPER SIMULATION ONLY · NO LIVE ORDERS · NOTIFICATIONS REQUIRE PAGE TO REMAIN OPEN</footer>
 </main>
 
 <div id="tradePopup" role="dialog" aria-live="assertive" aria-label="EyeTrade trade notification" style="
@@ -251,6 +250,7 @@ wsPingMs:10000,
 minQuality:65,
 maxCatchup:.88,
 maxSpreadScore:.015,
+minLeaderProb:0.85,   // Leader coin's Polymarket side must be ≥ 85% before any entry
 feeRate:0,
 auditLimit:500
 };
@@ -904,6 +904,22 @@ if(!book){
 auditEvent(tf,signal.coin,"STALE_OR_MISSING_BOOK");
 return null;
 }
+
+/* HARD GATE: Leader coin's Polymarket market must already be ≥ 85% on the leading side */
+const leaderKey=tf+"|"+signal.leader;
+const leaderBook=bookState(leaderKey,signal.direction);
+if(!leaderBook){
+auditEvent(tf,signal.coin,"LEADER_BOOK_MISSING");
+return null;
+}
+const leaderMid=mid(leaderBook.book);
+const leaderAsk=best(leaderBook.book,"asks");
+const leaderProb=Number.isFinite(leaderMid)?leaderMid:(Number.isFinite(leaderAsk)?leaderAsk:null);
+if(leaderProb===null||leaderProb<C.minLeaderProb){
+auditEvent(tf,signal.coin,"LEADER_BELOW_85PCT ("+(leaderProb!==null?(leaderProb*100).toFixed(1)+"%":"N/A")+")");
+return null;
+}
+
 const quality=auditCandidate(signal,tf);
 const liquidity=bookQuality(book);
 if(!liquidity){
@@ -930,7 +946,7 @@ if(finalScore<C.minQuality){
 auditEvent(tf,signal.coin,"QUALITY_BELOW_THRESHOLD");
 return null;
 }
-return{tf,signal,quality,liquidity,finalScore};
+return{tf,signal,quality,liquidity,finalScore,leaderProb};
 }
 function recordAuditTrade(trade){
 const t=AUDIT.timeframe[trade.tf];
@@ -1116,6 +1132,21 @@ if(book.id!==market.id||book.token!==market[signal.direction])return;
 if(!book.snapshotTime||now()-book.snapshotTime>C.snapshotAge)return;
 if(!book.quoteTime||now()-book.quoteTime>C.quoteAge)return;
 if(!book.hasBid||!book.hasAsk)return;
+
+/* HARD GATE: Leader coin must be ≥ 85% on the leading side on Polymarket */
+const leaderBook=bookState(tf+"|"+signal.leader,signal.direction);
+if(!leaderBook){
+auditEvent(tf,signal.coin,"LEADER_BOOK_MISSING_AT_ENTRY");
+return;
+}
+const leaderMid=mid(leaderBook.book);
+const leaderAsk=best(leaderBook.book,"asks");
+const leaderProb=Number.isFinite(leaderMid)?leaderMid:(Number.isFinite(leaderAsk)?leaderAsk:null);
+if(leaderProb===null||leaderProb<C.minLeaderProb){
+auditEvent(tf,signal.coin,"LEADER_BELOW_85PCT_AT_ENTRY ("+(leaderProb!==null?(leaderProb*100).toFixed(1)+"%":"N/A")+")");
+return;
+}
+
 const bid=best(book.book,"bids"),ask=best(book.book,"asks");
 if(!Number.isFinite(ask)||!Number.isFinite(bid)||ask<=bid)return;
 if(Number.isFinite(book.bestBid)&&Math.abs(book.bestBid-bid)>.01)return;
@@ -1134,12 +1165,13 @@ proceeds:0,exitFees:0,target:fill.vwap*(1+C.target/100),
 stop:fill.vwap*(1-C.stop/100),peak:0,current:bid,
 opened:now(),status:"OPEN",reason:"",fee:0,
 quality:lock.qualityScore||0,spreadAtEntry:ask-bid,
-entryAsk:ask,entryBid:bid,entrySlippage:Math.max(0,fill.vwap-ask)
+entryAsk:ask,entryBid:bid,entrySlippage:Math.max(0,fill.vwap-ask),
+leaderProb:leaderProb
 };
 S.trades.unshift(trade);
 save();
-log("PAPER ENTRY "+tf+" "+signal.coin+" "+signal.direction+" @ "+cents(trade.entry)+" · quality "+trade.quality);
-notificationRecord("ENTRY",trade,"Confirmed lag setup · quality "+trade.quality+"/100 · simulated depth fill");
+log("PAPER ENTRY "+tf+" "+signal.coin+" "+signal.direction+" @ "+cents(trade.entry)+" · quality "+trade.quality+" · leader "+signal.leader+" @ "+(leaderProb*100).toFixed(1)+"%");
+notificationRecord("ENTRY",trade,"Confirmed lag setup · leader "+signal.leader+" "+(leaderProb*100).toFixed(0)+"% · quality "+trade.quality+"/100");
 }
 
 /* TRADE MANAGEMENT */
@@ -1304,6 +1336,7 @@ $("diagnostics").innerHTML=
 "<br>Fresh books: "+bookCount+
 "<br>Leaders: BTC / ETH / SOL · Followers: BTC / ETH / SOL / ZEC"+
 "<br>Minimum quality: "+C.minQuality+
+"<br>Leader min probability: "+(C.minLeaderProb*100).toFixed(0)+"% (hard gate on 5m/15m/1h)"+
 "<br>Fee assumption: "+(C.feeRate*100).toFixed(3)+"%"+
 "<br>Execution: paper only";
 $("clock").textContent=new Date().toLocaleTimeString();
@@ -1400,6 +1433,7 @@ discoverMarkets();
 }
 });
 log("EyeTrade V68 started.");
+log("HARD GATE ACTIVE: Leader coin must be ≥ 85% on Polymarket before any entry (5m / 15m / 1h).");
 log("Dynamic timeframe ranking enabled.");
 log("5M / 15M / 1H compete for entry priority.");
 log("Quality scoring and rejection audit enabled.");
